@@ -1,0 +1,4 @@
+# zbus 4 / zvariant 4 are in Cargo.lock only through keyring's optional async-secret-service feature, which
+# we do not enable, so they are never compiled. The zbus 5 we do build is patched. Drop this with keyring 4.
+[advisories]
+ignore = ["RUSTSEC-2026-0740", "RUSTSEC-2026-0724", "RUSTSEC-2026-0741"]

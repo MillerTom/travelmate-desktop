@@ -181,6 +181,24 @@ pub fn addresses() -> Vec<String> {
     list
 }
 
+/// A path as the bundled ucode reads it. Its MSYS runtime takes `C:\x` for a relative path, so on
+/// Windows drive paths become `/proc/cygdrive/c/x`, which needs no mount table.
+fn posix(path: &str) -> String {
+    if !cfg!(windows) && !cfg!(test) {
+        return path.to_string();
+    }
+    let p = path.replace('\\', "/");
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    match p.as_bytes() {
+        [drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => format!(
+            "/proc/cygdrive/{}{}",
+            drive.to_ascii_lowercase() as char,
+            &p[2..]
+        ),
+        _ => p.to_string(),
+    }
+}
+
 /// A host name that is safe to put into a rule.
 fn valid_host(h: &str) -> bool {
     !h.is_empty()
@@ -252,8 +270,7 @@ impl Engine {
 
     /// The bundled interpreter, set up to run `script` on the interface `dev`.
     fn ucode(&self, dev: &str, script: &Path) -> Command {
-        // ucode takes forward slashes on every system
-        let slashed = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+        let slashed = |p: PathBuf| posix(&p.to_string_lossy());
         let uc = self.resources.join("ucode");
         let module = if cfg!(windows) { "*.dll" } else { "*.so" };
         let mut c = Command::new(uc.join(format!("ucode{}", env::consts::EXE_SUFFIX)));
@@ -375,4 +392,21 @@ fn load_login(name: &str) -> Option<(String, String)> {
         .get_password()
         .ok()?;
     secret.split_once('\n').map(|(u, p)| (u.into(), p.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_become_absolute_for_ucode() {
+        assert_eq!(posix(r"C:\a b\*.uc"), "/proc/cygdrive/c/a b/*.uc");
+        assert_eq!(posix(r"\\?\D:\x"), "/proc/cygdrive/d/x");
+        assert_eq!(posix("/usr/lib"), "/usr/lib");
+    }
+
+    #[test]
+    fn rules_refuse_a_plugin_path() {
+        assert!(parse_rules("^x ../evil").is_empty());
+    }
 }

@@ -1,23 +1,69 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Travelmate</title>
 <style>
- :root{color-scheme:light dark} body{font:14px system-ui;margin:20px} button{font:inherit;padding:8px 14px}
- #go{width:100%;font-size:18px;padding:14px} pre{font-size:11px;white-space:pre-wrap;max-height:180px;overflow:auto;border:1px solid #8884;padding:8px}
- input,select{font:inherit;padding:6px;width:100%;box-sizing:border-box;margin:3px 0}
+ :root{color-scheme:light dark} body{font:14px system-ui;margin:16px} button{font:inherit;padding:5px 10px}
+ #go{width:100%;font-size:18px;padding:12px}
+ nav{display:flex;gap:4px;margin:12px 0} nav button{flex:1} nav button[aria-selected=true]{font-weight:600;border-bottom:3px solid #1a5fa8}
+ pre{font-size:11px;white-space:pre-wrap;max-height:260px;overflow:auto;border:1px solid #8884;padding:8px}
+ input,select{font:inherit;padding:4px;box-sizing:border-box} input[type=text],input[type=password],input[type=number],select,textarea{width:100%;margin:2px 0}
+ textarea{font:12px ui-monospace,monospace}
+ .net{border:1px solid #8884;border-radius:6px;padding:8px;margin:6px 0} .row{display:flex;gap:6px;align-items:center} .row>:first-child{flex:1}
+ label{display:block;margin:6px 0} .muted{opacity:.7;font-size:12px}
 </style></head><body>
 <button id="go">Connect now</button>
-<p id="status">Checks every 2 minutes.</p>
-<p id="network"></p>
-<p id="unhandled" hidden>No plugin handles <b id="host"></b>.
- <button id="allow">Accept its terms for me, now and next time</button></p>
-<pre id="log"></pre>
-<details><summary>Saved hotspot logins</summary>
- <form id="login">
-  <select id="name"><option value="travelmate-telekom">Telekom</option><option value="travelmate-vodafone">Vodafone</option></select>
-  <input id="user" placeholder="User name" autocomplete="off" required>
-  <input id="password" type="password" placeholder="Password" required>
-  <button>Save to keychain</button>
- </form>
-</details>
+<p id="status">Checks when the network changes, and every 2 minutes.</p>
+<nav role="tablist">
+ <button role="tab" data-tab="home" aria-selected="true">Status</button>
+ <button role="tab" data-tab="networks" aria-selected="false">Networks</button>
+ <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+</nav>
+
+<section id="home">
+ <p id="addresses"></p>
+ <p id="unhandled" hidden>No plugin handles <b id="host"></b>.
+  <button id="allow">Accept its terms for me, now and next time</button></p>
+ <pre id="log"></pre>
+</section>
+
+<section id="networks" hidden>
+ <label><input type="checkbox" id="trm_enabled"> Let Travelmate choose and join Wi-Fi networks</label>
+ <p class="muted">Highest priority first.</p>
+ <div id="uplinks"></div>
+ <div class="row"><input type="text" id="new-ssid" placeholder="Network name" maxlength="32"><button id="add">Add</button></div>
+ <p><button id="scan">Scan</button> <span class="muted" id="noscan" hidden>This system does not let apps list networks.</span></p>
+ <div id="results"></div>
+</section>
+
+<section id="settings" hidden>
+ <label><input type="checkbox" id="trm_captive"> Handle welcome pages</label>
+ <label><input type="checkbox" id="trm_autoadd"> Save and join open networks</label>
+ <label><input type="checkbox" id="trm_proactive"> Switch to a higher priority network while connected</label>
+ <label><input type="checkbox" id="trm_netcheck"> Count "no internet" as a failed attempt</label>
+ <label><input type="checkbox" id="trm_eviltwin"> Skip suspicious access points (locally administered address)</label>
+ <label><input type="checkbox" id="trm_randomize"> Random MAC address (Linux, Windows)</label>
+ <label><input type="checkbox" id="trm_vpn"> Start each network's VPN</label>
+ <label><input type="checkbox" id="trm_debug"> Debug log</label>
+ <label><input type="checkbox" id="notify"> Desktop notifications</label>
+ <label><input type="checkbox" id="trm_mail"> E-mail after connecting (needs msmtp)</label>
+ <label>E-mail to <input type="text" id="trm_mailreceiver"></label>
+ <label>Minimum signal, percent <input type="number" id="trm_minquality" min="0" max="100"></label>
+ <label>Attempts before a network is disabled, 0 for no limit <input type="number" id="trm_maxretry" min="0"></label>
+ <label>Seconds to wait for a connection <input type="number" id="trm_maxwait" min="1"></label>
+ <label>Most networks to add by itself, 0 for no limit <input type="number" id="trm_maxautoadd" min="0"></label>
+ <label>Never add these (patterns, one per line) <textarea id="trm_ssidfilter" rows="3"></textarea></label>
+ <label>Check address <input type="text" id="trm_captiveurl" placeholder="http://detectportal.firefox.com"></label>
+ <label>Browser identification <input type="text" id="trm_useragent"></label>
+ <label>Services to stop for a welcome page (JSON) <textarea id="services" rows="4" placeholder='{"tailscale":{"down":["tailscale","down"],"up":["tailscale","up"]}}'></textarea></label>
+ <details><summary>Saved hotspot logins</summary>
+  <form id="login">
+   <input type="text" id="name" value="travelmate-telekom" list="logins" required>
+   <datalist id="logins"><option value="travelmate-telekom"><option value="travelmate-vodafone"></datalist>
+   <input type="text" id="user" placeholder="User name" autocomplete="off" required>
+   <input id="password" type="password" placeholder="Password" required>
+   <button>Save to keychain</button>
+  </form>
+ </details>
+ <p><button id="save">Save settings</button></p>
+</section>
 <script src="app.js"></script>
 </body></html>

@@ -1,10 +1,13 @@
 //! Check the connection with travelmate's own logic and run the plugin that matches the welcome page.
 use regex::Regex;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use std::{env, fs, io::Read, io::Write};
+use std::time::Duration;
+use std::{env, fs, io::Write};
+
+use crate::config::{plugin_name, Config, Uplink};
+use crate::system::{os, run, run_tool, system_path, Os};
 
 /// The plugin travelmate never picks on its own: it accepts any page's terms.
 const CLICK_THROUGH: &str = "generic-click";
@@ -68,73 +71,15 @@ fn admin_dir() -> PathBuf {
         })
 }
 
-/// System directories only, so a `curl` planted on the user's PATH is never run.
-fn system_path() -> std::ffi::OsString {
-    env::var_os("TRM_PATH").unwrap_or_else(|| {
-        if cfg!(windows) {
-            let root = env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-            Path::new(&root).join("System32").into()
-        } else {
-            "/usr/bin:/bin:/usr/sbin:/sbin".into()
-        }
-    })
-}
-
-/// Run a command, killed after `limit`. Returns the exit code, stdout and stderr.
-fn run(mut cmd: Command, limit: Duration) -> Option<(i32, String, String)> {
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // no console window
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    // drain both pipes while waiting, a large page must not block the child
-    let drain = |mut pipe: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    };
-    let out = drain(Box::new(child.stdout.take()?));
-    let err = drain(Box::new(child.stderr.take()?));
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().ok()? {
-            break status;
-        }
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            break child.wait().ok()?;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    Some((
-        status.code().unwrap_or(-1),
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    ))
-}
-
-/// Output of a system tool looked up on `system_path`.
+/// Output of a system tool.
 fn out(name: &str, args: &[&str]) -> String {
-    let file = format!("{name}{}", env::consts::EXE_SUFFIX);
-    let found = env::split_paths(&system_path())
-        .map(|d| d.join(&file))
-        .find(|p| p.is_file());
-    let mut c = Command::new(found.unwrap_or_else(|| name.into()));
-    c.args(args).env("PATH", system_path());
-    run(c, Duration::from_secs(10))
-        .map(|r| r.1)
-        .unwrap_or_default()
+    run_tool(name, args, Duration::from_secs(10)).1
 }
 
 /// Interfaces to check: Wi-Fi, plus the default route if it is a different, physical one.
 fn interfaces() -> Vec<String> {
     // Windows curl cannot bind to an interface by name: check the default route only
-    if cfg!(windows) {
+    if os() == Os::Windows {
         return vec![String::new()];
     }
     let mut devs: Vec<String> = Vec::new();
@@ -143,7 +88,7 @@ fn interfaces() -> Vec<String> {
         w.find(|x| *x == key)?;
         w.next().map(str::to_string)
     };
-    let default = if cfg!(target_os = "macos") {
+    let default = if os() == Os::Mac {
         let ports = out("networksetup", &["-listallhardwareports"]);
         if let Some(i) = ports.find("Hardware Port: Wi-Fi") {
             devs.extend(after(&ports[i..], "Device:"));
@@ -258,6 +203,44 @@ impl Engine {
             .map_err(|e| e.to_string())
     }
 
+    /// Stop the network's services for a login, and start them again after it.
+    fn services(&self, cfg: &Config, up: Option<&Uplink>, start: bool) {
+        let mut names: Vec<&String> = up.map(|u| u.services.iter().collect()).unwrap_or_default();
+        if !start {
+            names.reverse();
+        }
+        for name in names {
+            let Some(service) = cfg.services.get(name) else {
+                continue;
+            };
+            let argv = if start { &service.up } else { &service.down };
+            if let Some((program, args)) = argv.split_first() {
+                let mut c = Command::new(program);
+                c.args(args);
+                if run(c, Duration::from_secs(30)).is_none_or(|r| r.0 != 0) {
+                    self.log(&format!("service '{name}' failed"));
+                }
+            }
+        }
+    }
+
+    /// Names of all plugins that can be chosen.
+    pub fn plugins(&self) -> Vec<String> {
+        let mut names: Vec<String> = [admin_dir(), self.state.clone(), self.resources.clone()]
+            .iter()
+            .filter_map(|d| fs::read_dir(d.join("plugins")).ok())
+            .flatten()
+            .filter_map(|e| {
+                let name = e.ok()?.file_name().into_string().ok()?;
+                name.strip_suffix(".uc").map(str::to_string)
+            })
+            .filter(|n| plugin_name(n))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// Plugins of the administrator, then the user's own, then the bundled ones.
     fn plugin(&self, name: &str) -> PathBuf {
         let file = format!("{name}.uc");
@@ -295,12 +278,26 @@ impl Engine {
         c
     }
 
-    pub fn check(&self) -> Outcome {
+    /// Run one of our ucode entry points, returns what it printed.
+    pub fn script(&self, name: &str, vars: &[(&str, String)]) -> Option<String> {
+        let mut c = self.ucode("", &self.resources.join(name));
+        c.envs(vars.iter().map(|(k, v)| (k, v)));
+        match run(c, Duration::from_secs(40))? {
+            (0, out, _) => Some(out),
+            (_, _, why) => {
+                self.log(&format!("{name}: {why}"));
+                None
+            }
+        }
+    }
+
+    /// Check every interface and log in where a welcome page is in the way.
+    pub fn check(&self, cfg: &Config, up: Option<&Uplink>) -> Outcome {
         // "no answer" is reported only if no interface answered
         let mut worst = Outcome::CheckFailed;
         *self.unhandled.lock().unwrap() = None;
         for dev in interfaces() {
-            let o = self.check_dev(&dev);
+            let o = self.check_dev(&dev, cfg, up);
             let rank = |o| match o {
                 Outcome::LoggedIn => 4,
                 Outcome::Failed => 3,
@@ -315,13 +312,24 @@ impl Engine {
         worst
     }
 
-    fn check_dev(&self, dev: &str) -> Outcome {
+    fn check_dev(&self, dev: &str, cfg: &Config, up: Option<&Uplink>) -> Outcome {
         let _ = fs::create_dir_all(&self.state);
         let at = if dev.is_empty() { "default" } else { dev };
-        let probe = run(
-            self.ucode(dev, &self.resources.join("probe.uc")),
-            Duration::from_secs(40),
-        );
+        // travelmate's own names for these two options
+        let options = serde_json::json!({
+            "trm_captiveurl": cfg.trm_captiveurl, "trm_useragent": cfg.trm_useragent,
+        });
+        let options: serde_json::Map<_, _> = options
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| v.as_str() != Some(""))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let options = serde_json::Value::from(options).to_string();
+        let mut c = self.ucode(dev, &self.resources.join("probe.uc"));
+        c.env("TRM_CFG", &options);
+        let probe = run(c, Duration::from_secs(40));
         let Some((0, reply, _)) = probe else {
             let why = probe.map_or("could not start ucode".into(), |p| p.2);
             self.log(&format!("{at}: check could not run: {why}"));
@@ -330,7 +338,7 @@ impl Engine {
         let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
         match reply["net"].as_str() {
             Some("ok") => return Outcome::Online,
-            Some("cp") => {}
+            Some("cp") if cfg.trm_captive => {}
             _ => {
                 // say nothing about an interface that is not connected at all
                 if addresses()
@@ -344,7 +352,14 @@ impl Engine {
         }
         let url = reply["url"].as_str().unwrap_or_default();
         let host = reply["domain"].as_str().unwrap_or_default();
-        let Some(rule) = self.rules().into_iter().find(|r| r.re.is_match(url)) else {
+        // the network's own plugin wins over the rules by address
+        let chosen = up.filter(|u| !u.script.is_empty()).map(|u| Rule {
+            re: Regex::new("").expect("regex"),
+            plugin: u.script.clone(),
+            login: Some(u.login.clone()).filter(|l| !l.is_empty()),
+        });
+        let Some(rule) = chosen.or_else(|| self.rules().into_iter().find(|r| r.re.is_match(url)))
+        else {
             self.log(&format!("{at}: no plugin for welcome page {host}"));
             *self.unhandled.lock().unwrap() = Some(host.to_string()).filter(|h| valid_host(h));
             return Outcome::NoPlugin;
@@ -355,12 +370,14 @@ impl Engine {
             .and_then(load_login)
             .unwrap_or_default();
         let mut c = self.ucode(dev, &self.plugin(&rule.plugin));
-        c.args([&user, &pass]);
+        c.args([&user, &pass]).env("TRM_CFG", &options);
+        self.services(cfg, up, false);
         let (rc, _, err) = run(c, Duration::from_secs(90)).unwrap_or((
             -1,
             String::new(),
             "could not start ucode".into(),
         ));
+        self.services(cfg, up, true);
         if rc == 0 {
             self.log(&format!("{at}: {} logged in", rule.plugin));
             Outcome::LoggedIn
@@ -380,7 +397,7 @@ pub fn save_login(name: &str, user: &str, pass: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn load_login(name: &str) -> Option<(String, String)> {
+pub fn load_login(name: &str) -> Option<(String, String)> {
     if let Ok(fake) = env::var("TRM_FAKE_LOGIN") {
         if cfg!(debug_assertions) {
             return fake.split_once(':').map(|(u, p)| (u.into(), p.into()));

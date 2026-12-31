@@ -1,26 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod config;
 mod engine;
+mod manager;
+mod system;
+mod wifi;
+
+use config::Config;
 use engine::{Engine, Outcome};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
-/// The lock keeps the timer and the button from logging in at the same time.
+/// The lock keeps the timer and the buttons from logging in at the same time.
 type Shared = Arc<Mutex<Engine>>;
-
-/// The tray's status line and tooltip.
-struct Status(MenuItem<tauri::Wry>);
-
-fn check_and_show(app: &tauri::AppHandle) -> Outcome {
-    let o = app.state::<Shared>().lock().unwrap().check();
-    let _ = app.state::<Status>().0.set_text(describe(o));
-    if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some(describe(o)));
-    }
-    o
-}
 
 fn describe(o: Outcome) -> &'static str {
     match o {
@@ -32,75 +28,126 @@ fn describe(o: Outcome) -> &'static str {
     }
 }
 
-#[tauri::command]
-async fn connect_now(app: tauri::AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || describe(check_and_show(&app)).to_string())
-        .await
-        .map_err(|e| e.to_string())
+/// The tray's status line, and what it last said.
+struct Status(MenuItem<tauri::Wry>, Mutex<Option<Outcome>>);
+struct Unhandled(Arc<Mutex<Option<String>>>);
+/// Where the files are, readable while a cycle holds the engine.
+struct Dirs {
+    resources: PathBuf,
+    state: PathBuf,
 }
 
-#[tauri::command]
-async fn recent_log(engine: State<'_, Shared>) -> Result<Vec<String>, String> {
-    let e = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || e.lock().unwrap().tail(20))
-        .await
-        .map_err(|e| e.to_string())
+impl Dirs {
+    fn engine(&self) -> Engine {
+        Engine {
+            resources: self.resources.clone(),
+            state: self.state.clone(),
+            unhandled: Default::default(),
+        }
+    }
 }
 
-/// What the window shows besides the log.
+fn run_and_show(app: &tauri::AppHandle) -> Outcome {
+    let shared = app.state::<Shared>();
+    let engine = shared.lock().unwrap();
+    let outcome = manager::cycle(&engine);
+    let notify = Config::load(&engine.state).is_ok_and(|c| c.notify);
+    drop(engine);
+
+    let status = app.state::<Status>();
+    let _ = status.0.set_text(describe(outcome));
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(describe(outcome)));
+    }
+    let before = status.1.lock().unwrap().replace(outcome);
+    let news = before != Some(outcome)
+        && matches!(
+            outcome,
+            Outcome::LoggedIn | Outcome::Failed | Outcome::NoPlugin
+        );
+    if notify && news {
+        let _ = app
+            .notification()
+            .builder()
+            .title("Travelmate")
+            .body(describe(outcome))
+            .show();
+    }
+    outcome
+}
+
+/// What the window shows.
 #[derive(serde::Serialize)]
 struct View {
-    networks: Vec<String>,
+    addresses: Vec<String>,
     unhandled: Option<String>,
+    log: Vec<String>,
+    plugins: Vec<String>,
+    can_scan: bool,
 }
 
 #[tauri::command]
-fn view(unhandled: State<'_, Unhandled>) -> View {
+fn view(dirs: State<'_, Dirs>, unhandled: State<'_, Unhandled>) -> View {
+    let engine = dirs.engine();
     View {
-        networks: engine::addresses(),
+        addresses: engine::addresses(),
         unhandled: unhandled.0.lock().unwrap().clone(),
+        log: engine.tail(50),
+        plugins: engine.plugins(),
+        can_scan: wifi::can_scan(),
     }
+}
+
+#[tauri::command]
+fn get_config(dirs: State<'_, Dirs>) -> Result<Config, String> {
+    Config::load(&dirs.state)
+}
+
+#[tauri::command]
+fn save_config(dirs: State<'_, Dirs>, config: Config) -> Result<(), String> {
+    let config = config.checked()?;
+    // a network switched on again by hand gets its full number of attempts back
+    for u in config.uplinks.iter().filter(|u| u.enabled) {
+        manager::Runtime::forget(&dirs.engine(), &u.ssid);
+    }
+    config.save(&dirs.state)
+}
+
+#[tauri::command]
+async fn scan() -> Result<Vec<wifi::Network>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut list = wifi::scan().0;
+        list.sort_by_key(|n| std::cmp::Reverse(n.quality));
+        list
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn connect_now(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || describe(run_and_show(&app)).to_string())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn allow_click_through(app: tauri::AppHandle, host: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Shared>()
-            .lock()
-            .unwrap()
-            .allow_click_through(&host)?;
-        Ok(describe(check_and_show(&app)).to_string())
+        app.state::<Dirs>().engine().allow_click_through(&host)?;
+        Ok(describe(run_and_show(&app)).to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+/// Passwords go to the system's keychain, never into `config.json`.
 #[tauri::command]
 fn save_login(name: String, user: String, password: String) -> Result<(), String> {
-    if !["travelmate-telekom", "travelmate-vodafone"].contains(&name.as_str()) {
+    if !(name.starts_with("travelmate-") || name.starts_with("wifi:")) || name.len() > 64 {
         return Err("unknown login".into());
     }
     engine::save_login(&name, &user, &password)
-}
-
-struct Unhandled(Arc<Mutex<Option<String>>>);
-
-/// Where the app keeps its log and the user's rules and plugins, the same for the tray and `--check`.
-fn state_dir() -> std::path::PathBuf {
-    const ID: &str = "io.github.millertom.travelmate-desktop";
-    let var = |v| std::path::PathBuf::from(std::env::var_os(v).unwrap_or_default());
-    if let Some(dir) = std::env::var_os("TRM_STATE_DIR") {
-        dir.into()
-    } else if cfg!(windows) {
-        var("APPDATA").join(ID)
-    } else if cfg!(target_os = "macos") {
-        var("HOME").join("Library/Application Support").join(ID)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| var("HOME").join(".local/share"))
-            .join(ID)
-    }
 }
 
 fn show(app: &tauri::AppHandle) {
@@ -110,70 +157,148 @@ fn show(app: &tauri::AppHandle) {
     }
 }
 
-fn main() {
-    // `--check`: one check without a window, for scripts and tests
-    if std::env::args().any(|a| a == "--check") {
-        let exe = std::env::current_exe().expect("own path");
-        let resources = std::env::var_os("TRM_RESOURCES")
-            .map(Into::into)
-            .unwrap_or_else(|| {
-                let dir = exe.parent().expect("parent");
-                if cfg!(windows) {
-                    dir.join("resources")
-                } else if cfg!(target_os = "macos") {
-                    dir.join("../Resources/resources")
-                } else {
-                    dir.join("../lib/Travelmate Desktop/resources")
-                }
-            });
-        let o = Engine {
-            resources,
-            state: state_dir(),
-            unhandled: Default::default(),
-        }
-        .check();
-        println!("{o:?}");
-        std::process::exit(match o {
-            Outcome::Online | Outcome::LoggedIn => 0,
-            Outcome::NoPlugin => 1,
-            Outcome::Failed => 2,
-            Outcome::CheckFailed => 3,
+/// Where the app keeps its settings, log, rules and plugins: the same for the tray and the CLI.
+fn state_dir() -> PathBuf {
+    const ID: &str = "io.github.millertom.travelmate-desktop";
+    let var = |v| PathBuf::from(std::env::var_os(v).unwrap_or_default());
+    if let Some(dir) = std::env::var_os("TRM_STATE_DIR") {
+        dir.into()
+    } else if cfg!(windows) {
+        var("APPDATA").join(ID)
+    } else if cfg!(target_os = "macos") {
+        var("HOME").join("Library/Application Support").join(ID)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| var("HOME").join(".local/share"))
+            .join(ID)
+    }
+}
+
+/// The command line: no window, for scripts and tests.
+fn cli(command: &str) -> ! {
+    let exe = std::env::current_exe().expect("own path");
+    let resources = std::env::var_os("TRM_RESOURCES")
+        .map(Into::into)
+        .unwrap_or_else(|| {
+            let dir = exe.parent().expect("parent");
+            if cfg!(windows) {
+                dir.join("resources")
+            } else if cfg!(target_os = "macos") {
+                dir.join("../Resources/resources")
+            } else {
+                dir.join("../lib/Travelmate Desktop/resources")
+            }
         });
+    let engine = Dirs {
+        resources,
+        state: state_dir(),
+    }
+    .engine();
+    let config = || {
+        Config::load(&engine.state).unwrap_or_else(|why| {
+            eprintln!("{why}");
+            std::process::exit(4)
+        })
+    };
+    let outcome = match command {
+        "--scan" => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&wifi::scan().0).unwrap_or_default()
+            );
+            std::process::exit(0)
+        }
+        "--status" => {
+            let cfg = config();
+            println!("wifi managed: {}", cfg.trm_enabled);
+            println!(
+                "saved networks: {} ({} enabled)",
+                cfg.uplinks.len(),
+                cfg.uplinks.iter().filter(|u| u.enabled).count()
+            );
+            println!("addresses: {}", engine::addresses().join(", "));
+            println!("{}", engine.tail(5).join("\n"));
+            std::process::exit(0)
+        }
+        // one full cycle: join a network if managed, then get online
+        "--connect" => manager::cycle(&engine),
+        _ => engine.check(&config(), None),
+    };
+    println!("{outcome:?}");
+    std::process::exit(match outcome {
+        Outcome::Online | Outcome::LoggedIn => 0,
+        Outcome::NoPlugin => 1,
+        Outcome::Failed => 2,
+        Outcome::CheckFailed => 3,
+    });
+}
+
+fn main() {
+    if let Some(command) = std::env::args()
+        .find(|a| ["--check", "--connect", "--scan", "--status"].contains(&a.as_str()))
+    {
+        cli(&command);
     }
     let background = std::env::args().any(|a| a == "--background");
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             connect_now,
-            recent_log,
-            save_login,
             view,
+            get_config,
+            save_config,
+            scan,
+            save_login,
             allow_click_through
         ])
         .setup(move |app| {
-            let unhandled = Arc::new(Mutex::new(None));
-            app.manage(Unhandled(unhandled.clone()));
-            let engine: Shared = Arc::new(Mutex::new(Engine {
+            let dirs = Dirs {
                 resources: app.path().resource_dir()?.join("resources"),
                 state: state_dir(),
-                unhandled,
-            }));
+            };
+            let unhandled = Arc::new(Mutex::new(None));
+            let mut engine = dirs.engine();
+            engine.unhandled = unhandled.clone();
+            app.manage(Unhandled(unhandled));
+            let engine: Shared = Arc::new(Mutex::new(engine));
             app.manage(engine);
             // a tray app: no Dock icon on macOS
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let status = MenuItem::new(app, "Checking…", false, None::<&str>)?;
-            app.manage(Status(status.clone()));
+            app.manage(Status(status.clone(), Mutex::new(None)));
+            let managed = CheckMenuItem::with_id(
+                app,
+                "managed",
+                "Manage Wi-Fi",
+                true,
+                Config::load(&dirs.state).is_ok_and(|c| c.trm_enabled),
+                None::<&str>,
+            )?;
+            app.manage(dirs);
             let connect = MenuItem::with_id(app, "connect", "Connect now", true, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "Open Travelmate", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let item = managed.clone();
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().expect("icon").clone())
-                .menu(&Menu::with_items(app, &[&status, &connect, &open, &quit])?)
-                .on_menu_event(|app, ev| match ev.id().as_ref() {
+                .menu(&Menu::with_items(
+                    app,
+                    &[&status, &connect, &managed, &open, &quit],
+                )?)
+                .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "connect" => {
                         let app = app.clone();
-                        std::thread::spawn(move || check_and_show(&app));
+                        std::thread::spawn(move || run_and_show(&app));
+                    }
+                    "managed" => {
+                        let state = app.state::<Dirs>().state.clone();
+                        if let Ok(mut cfg) = Config::load(&state) {
+                            cfg.trm_enabled = item.is_checked().unwrap_or(false);
+                            let _ = cfg.save(&state);
+                        }
                     }
                     "open" => show(app),
                     "quit" => app.exit(0),
@@ -181,7 +306,7 @@ fn main() {
                 })
                 .build(app)?;
             let timer = app.handle().clone();
-            // check at once when the network changes, and every 2 minutes anyway
+            // run at once when the network changes, and every 2 minutes anyway
             std::thread::spawn(move || {
                 let mut seen = Vec::new();
                 let mut last: Option<Instant> = None;
@@ -189,7 +314,7 @@ fn main() {
                     let now = engine::addresses();
                     if now != seen || last.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
                         seen = now;
-                        check_and_show(&timer);
+                        run_and_show(&timer);
                         last = Some(Instant::now());
                     }
                     std::thread::sleep(Duration::from_secs(5));

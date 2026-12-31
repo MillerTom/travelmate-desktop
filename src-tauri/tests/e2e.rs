@@ -13,17 +13,96 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match name.as_str() {
         "curl" => std::process::exit(curl(&args)),
+        "nmcli" | "netsh" | "networksetup" | "ipconfig" | "scutil" | "rasdial" | "svc"
+        | "msmtp" => std::process::exit(wifi(&name, &args)),
         "route" => println!("  interface: {}", env::var("IFACE").unwrap_or("en0".into())),
         "ip" => println!(
             "default via 192.0.2.254 dev {}",
             env::var("IFACE").unwrap_or("en0".into())
         ),
-        "networksetup" => println!("Hardware Port: Wi-Fi\nDevice: en1"),
-        "nmcli" => println!("en1:wifi:connected"),
         "dscacheutil" => println!("ip_address: 192.0.2.1"),
         "getent" => println!("192.0.2.1 host"),
         _ => tests(&me),
     }
+}
+
+fn record(dir: &Path, line: &str) {
+    let mut seen = fs::read_to_string(dir.join("args")).unwrap_or_default();
+    seen += line;
+    seen.push('\n');
+    fs::write(dir.join("args"), seen).unwrap();
+}
+
+/// The fake Wi-Fi. `FAKE_DIR/scan` lists `ssid|bssid|quality|open`, `FAKE_DIR/broken` names the
+/// networks that cannot be joined, `FAKE_DIR/joined` is where we are.
+fn wifi(tool: &str, args: &[String]) -> i32 {
+    let dir = PathBuf::from(env::var("FAKE_DIR").unwrap());
+    let line = args.join(" ");
+    record(&dir, &format!("{tool} {line}"));
+    let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap_or_default();
+    let joined = read("joined");
+    let scan: Vec<Vec<String>> = read("scan")
+        .lines()
+        .map(|l| l.split('|').map(str::to_string).collect())
+        .collect();
+    let join = |ssid: &str| {
+        if read("broken").lines().any(|l| l == ssid) || !scan.iter().any(|n| n[0] == ssid) {
+            println!("Could not find network {ssid}.");
+            false
+        } else {
+            fs::write(dir.join("joined"), ssid).unwrap();
+            true
+        }
+    };
+    let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+    match tool {
+        "nmcli" if line.contains("DEVICE,TYPE,STATE") => println!("en1:wifi:connected"),
+        "nmcli" if line.ends_with("wifi list") => {
+            for n in &scan {
+                let used = if n[0] == joined { "*" } else { " " };
+                let security = if n[3] == "open" { "" } else { "WPA2" };
+                println!(
+                    "{used}:{}:{}:{security}:{}",
+                    n[1].replace(':', "\\:"),
+                    n[2],
+                    n[0]
+                );
+            }
+        }
+        // no saved connection, so that the app connects by name
+        "nmcli" if line.starts_with("connection show") => return 10,
+        "nmcli" if line.starts_with("device wifi connect") => return i32::from(!join(&arg(3))),
+        "netsh" if line.starts_with("wlan show networks") => {
+            for (i, n) in scan.iter().enumerate() {
+                let auth = if n[3] == "open" {
+                    "Open"
+                } else {
+                    "WPA2-Personal"
+                };
+                println!("SSID {} : {}\n    Authentication : {auth}", i + 1, n[0]);
+                println!("    BSSID 1 : {}\n         Signal : {}%", n[1], n[2]);
+            }
+        }
+        "netsh" if line.starts_with("wlan show interfaces") => {
+            if let Some(n) = scan.iter().find(|n| n[0] == joined) {
+                println!("    SSID : {joined}\n    Signal : {}%", n[2]);
+            }
+        }
+        "netsh" if line.starts_with("wlan show profile") => return 1,
+        "netsh" if line.starts_with("wlan connect") => {
+            return i32::from(!join(arg(2).trim_start_matches("name=")))
+        }
+        "networksetup" if line.starts_with("-listallhardwareports") => {
+            println!("Hardware Port: Wi-Fi\nDevice: en1")
+        }
+        // like the real one: exit 0 and a message when it fails
+        "networksetup" => {
+            join(&arg(2));
+        }
+        "ipconfig" => return i32::from(joined.is_empty()),
+        _ => {}
+    }
+    0
 }
 
 /// The fake network. `MODE` picks the portal, `FAKE_DIR` holds what happened.
@@ -31,10 +110,7 @@ fn curl(args: &[String]) -> i32 {
     let mode = env::var("MODE").unwrap_or_default();
     let dir = PathBuf::from(env::var("FAKE_DIR").unwrap());
     let line = args.join(" ");
-    let mut seen = fs::read_to_string(dir.join("args")).unwrap_or_default();
-    seen += &line;
-    seen.push('\n');
-    fs::write(dir.join("args"), seen).unwrap();
+    record(&dir, &line);
 
     let value = |key: &str| {
         args.iter()
@@ -157,12 +233,40 @@ struct Net {
 }
 
 impl Net {
+    /// One full cycle as on `os`, with these settings and this Wi-Fi in range.
+    fn connect(&self, os: &str, mode: &str, config: &str, scan: &str) -> String {
+        for f in ["joined", "broken"] {
+            let _ = fs::remove_file(self.dir.join(f));
+        }
+        let _ = fs::remove_file(self.state.join("runtime.json"));
+        fs::write(self.dir.join("scan"), scan).unwrap();
+        fs::write(self.state.join("config.json"), config).unwrap();
+        self.again(os, mode)
+    }
+
+    /// The next cycle: keeps what the last one left.
+    fn again(&self, os: &str, mode: &str) -> String {
+        for f in ["granted", "args"] {
+            let _ = fs::remove_file(self.dir.join(f));
+        }
+        self.run("--connect", os, mode, "en0")
+    }
+
+    fn config(&self) -> String {
+        fs::read_to_string(self.state.join("config.json")).unwrap_or_default()
+    }
+
     fn check(&self, mode: &str, iface: &str) -> String {
         for f in ["granted", "args"] {
             let _ = fs::remove_file(self.dir.join(f));
         }
+        self.run("--check", "", mode, iface)
+    }
+
+    fn run(&self, command: &str, os: &str, mode: &str, iface: &str) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_travelmate-desktop"))
-            .arg("--check")
+            .arg(command)
+            .env("TRM_OS", os)
             .env("MODE", mode)
             .env("IFACE", iface)
             .env("FAKE_DIR", &self.dir)
@@ -200,6 +304,12 @@ fn tests(me: &Path) {
         "nmcli",
         "dscacheutil",
         "getent",
+        "netsh",
+        "ipconfig",
+        "scutil",
+        "rasdial",
+        "svc",
+        "msmtp",
     ] {
         fs::copy(me, dir.join(format!("{tool}{}", env::consts::EXE_SUFFIX))).unwrap();
     }
@@ -288,6 +398,8 @@ fn tests(me: &Path) {
     );
     fs::remove_dir_all(&net.admin).unwrap();
 
+    router_features(&mut expect, &net);
+
     if !cfg!(windows) {
         let got = net.check("deadwifi", "en0");
         expect(
@@ -307,4 +419,154 @@ fn tests(me: &Path) {
         println!("{failed} failed");
         std::process::exit(1);
     }
+}
+
+/// travelmate's router features, with each system's Wi-Fi commands.
+fn router_features(expect: &mut impl FnMut(&str, bool), net: &Net) {
+    let _ = fs::remove_file(net.state.join("portals.conf"));
+    let svc = net
+        .dir
+        .join(format!("svc{}", env::consts::EXE_SUFFIX))
+        .to_string_lossy()
+        .replace('\\', "/");
+    let base = |extra: &str, uplinks: &str| {
+        format!(r#"{{"trm_enabled":true,"trm_maxwait":1,{extra}"uplinks":[{uplinks}]}}"#)
+    };
+    let two = r#"{"ssid":"Home"},{"ssid":"Hotel"}"#;
+    let near = "Hotel|aa:bb:cc:00:00:01|80|open\nHome|a8:bb:cc:00:00:02|60|wpa";
+
+    for os in ["linux", "windows", "macos"] {
+        let got = net.connect(os, "online", &base("", two), near);
+        let on = fs::read_to_string(net.dir.join("joined")).unwrap_or_default();
+        expect(
+            &format!("{os}: joins the highest priority network, got {got} on {on}"),
+            got == "Online" && on == "Home",
+        );
+
+        // the first is out of range
+        let got = net.connect(
+            os,
+            "online",
+            &base("", two),
+            "Hotel|aa:bb:cc:00:00:01|80|open",
+        );
+        let on = fs::read_to_string(net.dir.join("joined")).unwrap_or_default();
+        expect(
+            &format!("{os}: goes on to the next network, got {got} on {on}"),
+            on == "Hotel",
+        );
+
+        let unmanaged = r#"{"uplinks":[{"ssid":"Home"}]}"#;
+        net.connect(os, "online", unmanaged, near);
+        expect(
+            &format!("{os}: leaves Wi-Fi alone unless told to manage it"),
+            !net.dir.join("joined").exists(),
+        );
+
+        // a network with its own plugin, services and VPN, then e-mail
+        let hotel =
+            r#"{"ssid":"Hotel","script":"generic-click","vpn":"office","services":["mesh"]}"#;
+        let extra = format!(
+            r#""trm_vpn":true,"trm_mail":true,"trm_mailreceiver":"me@example.com","services":{{"mesh":{{"down":["{svc}","down"],"up":["{svc}","up"]}}}},"#
+        );
+        let got = net.connect(os, "click", &base(&extra, hotel), near);
+        let calls = fs::read_to_string(net.dir.join("args")).unwrap_or_default();
+        expect(
+            &format!("{os}: the network's own plugin logs in, got {got}"),
+            got == "LoggedIn",
+        );
+        let at = |s: &str| calls.find(s);
+        expect(
+            &format!("{os}: stops services for the login and starts them after"),
+            matches!((at("svc down"), at("terms=on"), at("svc up")), (Some(a), Some(b), Some(c)) if a < b && b < c),
+        );
+        let vpn = match os {
+            "linux" => "nmcli connection up id office",
+            "windows" => "rasdial office",
+            _ => "scutil --nc start office",
+        };
+        expect(&format!("{os}: starts the VPN"), at(vpn).is_some());
+        expect(
+            &format!("{os}: sends the e-mail"),
+            at("msmtp -a trm_notify me@example.com").is_some(),
+        );
+    }
+
+    for os in ["linux", "windows"] {
+        let got = net.connect(
+            os,
+            "online",
+            &base(r#""trm_autoadd":true,"trm_ssidfilter":["Chrome*"],"trm_eviltwin":true,"#, ""),
+            "Chromecast1|a8:bb:cc:00:00:03|99|open\nTwin|a2:bb:cc:00:00:04|95|open\nCafe|a8:bb:cc:00:00:05|70|open\nLocked|a8:bb:cc:00:00:06|90|wpa",
+        );
+        let cfg = net.config();
+        expect(
+            &format!("{os}: adds and joins only the acceptable open network, got {got}"),
+            cfg.contains("\"Cafe\"")
+                && !cfg.contains("Chromecast1\",\n")
+                && !cfg.contains("\"Twin\"")
+                && !cfg.contains("\"Locked\""),
+        );
+
+        net.connect(
+            os,
+            "online",
+            &base("", two),
+            "Home|a8:bb:cc:00:00:02|20|wpa",
+        );
+        expect(
+            &format!("{os}: ignores a signal below the minimum"),
+            !net.dir.join("joined").exists(),
+        );
+
+        // three failures disable a network, then the next one is used
+        net.connect(os, "online", &base("", two), near);
+        let _ = fs::remove_file(net.dir.join("joined"));
+        let _ = fs::remove_file(net.state.join("runtime.json"));
+        fs::write(net.dir.join("broken"), "Home").unwrap();
+        for _ in 0..3 {
+            let _ = fs::remove_file(net.dir.join("joined"));
+            net.again(os, "online");
+        }
+        let cfg: serde_json::Value = serde_json::from_str(&net.config()).unwrap_or_default();
+        expect(
+            &format!("{os}: disables a network after 3 failed attempts"),
+            cfg["uplinks"][0]["enabled"] == false && cfg["uplinks"][1]["enabled"] == true,
+        );
+    }
+
+    for os in ["linux", "windows"] {
+        net.connect(os, "online", &base("", two), near);
+        fs::write(net.dir.join("joined"), "Hotel").unwrap();
+        fs::write(
+            net.dir.join("scan"),
+            "Hotel|aa:bb:cc:00:00:01|10|open\nHome|a8:bb:cc:00:00:02|60|wpa",
+        )
+        .unwrap();
+        net.again(os, "online");
+        expect(
+            &format!("{os}: gives up a connection that got too weak"),
+            fs::read_to_string(net.dir.join("joined")).unwrap_or_default() == "Home",
+        );
+    }
+
+    let got = net.connect(
+        "linux",
+        "online",
+        &base(r#""trm_proactive":true,"#, two),
+        "Home|a8:bb:cc:00:00:02|60|wpa\nHotel|aa:bb:cc:00:00:01|80|open",
+    );
+    fs::write(net.dir.join("joined"), "Hotel").unwrap();
+    net.again("linux", "online");
+    expect(
+        &format!("proactive: moves to the higher priority network, first run {got}"),
+        fs::read_to_string(net.dir.join("joined")).unwrap_or_default() == "Home",
+    );
+
+    let got = net.connect("linux", "online", "{ not json", near);
+    expect(
+        &format!("a broken config is not overwritten, got {got}"),
+        net.config() == "{ not json",
+    );
+    let _ = fs::remove_file(net.state.join("config.json"));
 }

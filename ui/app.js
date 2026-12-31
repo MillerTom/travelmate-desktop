@@ -1,34 +1,140 @@
+// Network names and log lines come from strangers: only ever set them as text.
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
-const refresh = async () => {
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const FLAGS = ['trm_enabled', 'trm_captive', 'trm_autoadd', 'trm_proactive', 'trm_netcheck', 'trm_eviltwin',
+  'trm_randomize', 'trm_vpn', 'trm_debug', 'notify', 'trm_mail'];
+const NUMBERS = ['trm_minquality', 'trm_maxretry', 'trm_maxwait', 'trm_maxautoadd'];
+const TEXTS = ['trm_mailreceiver', 'trm_captiveurl', 'trm_useragent'];
+let config = null;
+let plugins = [];
+
+const say = (text) => { $('status').textContent = text; };
+const attempt = async (fn) => { try { await fn(); } catch (e) { say(String(e)); } };
+const store = () => attempt(async () => { await invoke('save_config', { config }); say('Saved.'); });
+
+const refresh = () => attempt(async () => {
   const view = await invoke('view');
-  $('network').textContent = view.networks.length ? 'Connected: ' + view.networks.join(', ') : 'Not connected to a network.';
+  plugins = view.plugins;
+  $('addresses').textContent = view.addresses.length ? 'Connected: ' + view.addresses.join(', ') : 'Not connected to a network.';
   $('unhandled').hidden = !view.unhandled;
   $('host').textContent = view.unhandled ?? '';
-  $('log').textContent = (await invoke('recent_log')).join('\n');
+  $('log').textContent = view.log.join('\n');
+  $('scan').disabled = !view.can_scan;
+  $('noscan').hidden = view.can_scan;
+});
+
+function field(up, key, placeholder) {
+  const input = el('input', { type: 'text', value: up[key], placeholder });
+  input.onchange = () => { up[key] = input.value.trim(); store(); };
+  return input;
+}
+
+function card(up, i) {
+  const enabled = el('input', { type: 'checkbox', checked: up.enabled });
+  enabled.onchange = () => { up.enabled = enabled.checked; store(); };
+  const move = (by) => {
+    const [item] = config.uplinks.splice(i, 1);
+    config.uplinks.splice(i + by, 0, item);
+    store().then(draw);
+  };
+  const button = (text, title, onclick, disabled = false) => el('button', { textContent: text, title, onclick, disabled });
+  const plugin = el('select', {}, el('option', { value: '', textContent: 'Plugin chosen by welcome page' }),
+    ...plugins.map((p) => el('option', { value: p, textContent: p })));
+  plugin.value = up.script;
+  plugin.onchange = () => { up.script = plugin.value; store(); };
+  const password = el('input', { type: 'password', placeholder: 'Wi-Fi password (stored in keychain)' });
+  password.onchange = () => attempt(async () => {
+    await invoke('save_login', { name: 'wifi:' + up.ssid, user: up.ssid, password: password.value });
+    password.value = '';
+    say('Password saved.');
+  });
+  const services = el('input', { type: 'text', value: up.services.join(' '), placeholder: 'Services to stop for the login' });
+  services.onchange = () => { up.services = services.value.split(/\s+/).filter(Boolean); store(); };
+  const revive = el('input', { type: 'number', min: 0, value: up.revive, title: 'Enable again after this many runs' });
+  revive.onchange = () => { up.revive = Number(revive.value) || 0; store(); };
+  return el('div', { className: 'net' },
+    el('div', { className: 'row' },
+      el('label', {}, enabled, ' ' + up.ssid + (up.auto ? ' (added)' : '')),
+      button('↑', 'Higher priority', () => move(-1), i === 0),
+      button('↓', 'Lower priority', () => move(1), i === config.uplinks.length - 1),
+      button('Remove', 'Forget this network', () => { config.uplinks.splice(i, 1); store().then(draw); })),
+    el('details', {}, el('summary', { textContent: 'Details' }), password, plugin,
+      field(up, 'login', 'Saved login for the plugin'), field(up, 'bssid', 'Only this access point (BSSID)'),
+      field(up, 'vpn', 'VPN connection name'), field(up, 'macaddr', 'MAC address to use (Linux)'), services,
+      el('label', {}, 'Re-enable after failed attempts, in runs (0 never)', revive)));
+}
+
+function draw() {
+  $('uplinks').replaceChildren(...config.uplinks.map(card));
+}
+
+function add(ssid) {
+  if (!ssid || config.uplinks.some((u) => u.ssid === ssid)) return;
+  config.uplinks.push({ ssid, bssid: '', enabled: true, script: '', login: '', vpn: '', macaddr: '', services: [], revive: 0, auto: false });
+  store().then(draw);
+}
+
+async function load() {
+  await refresh();
+  await attempt(async () => {
+    config = await invoke('get_config');
+    FLAGS.forEach((k) => { $(k).checked = config[k]; });
+    NUMBERS.concat(TEXTS).forEach((k) => { $(k).value = config[k]; });
+    $('trm_ssidfilter').value = config.trm_ssidfilter.join('\n');
+    $('services').value = Object.keys(config.services).length ? JSON.stringify(config.services, null, 1) : '';
+    draw();
+  });
+}
+
+document.querySelectorAll('[data-tab]').forEach((tab) => {
+  tab.onclick = () => document.querySelectorAll('[data-tab]').forEach((other) => {
+    other.setAttribute('aria-selected', String(other === tab));
+    $(other.dataset.tab).hidden = other !== tab;
+  });
+});
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  say('Checking…');
+  await attempt(async () => say(await invoke('connect_now')));
+  $('go').disabled = false;
+  await load();
 };
 $('allow').onclick = async () => {
   $('allow').disabled = true;
-  try { $('status').textContent = await invoke('allow_click_through', { host: $('host').textContent }); }
-  catch (e) { $('status').textContent = String(e); }
+  await attempt(async () => say(await invoke('allow_click_through', { host: $('host').textContent })));
   $('allow').disabled = false;
   refresh();
 };
-$('go').onclick = async () => {
-  $('go').disabled = true;
-  $('status').textContent = 'Checking…';
-  try { $('status').textContent = await invoke('connect_now'); }
-  catch (e) { $('status').textContent = String(e); }
-  $('go').disabled = false;
-  refresh();
-};
-$('login').onsubmit = async (ev) => {
+$('add').onclick = () => { add($('new-ssid').value.trim()); $('new-ssid').value = ''; };
+$('scan').onclick = () => attempt(async () => {
+  say('Scanning…');
+  const found = await invoke('scan');
+  say(`${found.length} access points.`);
+  $('results').replaceChildren(...found.filter((n) => n.ssid).map((n) => el('div', { className: 'net row' },
+    el('span', { textContent: `${n.ssid}  ${n.quality}%  ${n.open ? 'open' : 'secured'}` }),
+    el('button', { textContent: 'Add', onclick: () => add(n.ssid) }))));
+});
+$('trm_enabled').onchange = () => { config.trm_enabled = $('trm_enabled').checked; store(); };
+$('save').onclick = () => attempt(async () => {
+  FLAGS.forEach((k) => { config[k] = $(k).checked; });
+  NUMBERS.forEach((k) => { config[k] = Number($(k).value) || 0; });
+  TEXTS.forEach((k) => { config[k] = $(k).value.trim(); });
+  config.trm_ssidfilter = $('trm_ssidfilter').value.split('\n').map((s) => s.trim()).filter(Boolean);
+  config.services = JSON.parse($('services').value || '{}');
+  await store();
+});
+$('login').onsubmit = (ev) => {
   ev.preventDefault();
-  try {
+  attempt(async () => {
     await invoke('save_login', { name: $('name').value, user: $('user').value, password: $('password').value });
     $('password').value = '';
-    $('status').textContent = 'Login saved.';
-  } catch (e) { $('status').textContent = String(e); }
+    say('Login saved.');
+  });
 };
-refresh();
+load();
 setInterval(refresh, 10000);

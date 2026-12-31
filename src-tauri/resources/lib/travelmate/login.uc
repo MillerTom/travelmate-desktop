@@ -3,7 +3,8 @@
 import { global as cfg_global, fetch_args, capture, have } from 'travelmate.common';
 import { hostname } from 'travelmate.net';
 
-const cfg = cfg_global({ get_all: () => ({}) });
+// the app hands over the user's travelmate options as JSON
+const cfg = cfg_global({ get_all: () => json(getenv('TRM_CFG') || '{}') });
 
 export const captiveurl = cfg.trm_captiveurl;
 export const useragent = cfg.trm_useragent;

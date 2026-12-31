@@ -14,7 +14,7 @@ get() { curl -fsS -o "$T/raw" "$1" && sed "s|'/var/run/travelmate|getenv('TRM_ST
 mkdir "$T/plugins" "$T/lib"
 for p in generic-click generic-user-pass telekom vodafone wifibahn; do get "$UP/files/login/$p.uc" "$T/plugins/$p.uc"; done
 get "$MERAKI/files/login/meraki.uc" "$T/plugins/meraki.uc"
-for l in common net form select uplink scan; do get "$UP/src/$l.uc" "$T/lib/$l.uc"; done
+for l in common net form select; do get "$UP/src/$l.uc" "$T/lib/$l.uc"; done
 cp "$T"/plugins/*.uc "$R/plugins/"
 cp "$T"/lib/*.uc "$R/lib/travelmate/"
 printf 'openwrt/packages %s\nblind-dev-azhasys/packages %s (meraki.uc)\n' "$REF" "$MERAKI_REF" > "$R/plugins/SOURCE"

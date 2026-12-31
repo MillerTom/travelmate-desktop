@@ -264,6 +264,8 @@ impl Engine {
             None => system_path(),
         };
         if cfg!(windows) {
+            // MSYS would expand the '*' of the module patterns into file names
+            c.env("MSYS", "noglob");
             c.env("CURL_CA_BUNDLE", uc.join("etc").join("ca-bundle.crt"));
         }
         c.arg("-L")

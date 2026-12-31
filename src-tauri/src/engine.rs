@@ -272,7 +272,6 @@ impl Engine {
     fn ucode(&self, dev: &str, script: &Path) -> Command {
         let slashed = |p: PathBuf| posix(&p.to_string_lossy());
         let uc = self.resources.join("ucode");
-        let module = if cfg!(windows) { "*.dll" } else { "*.so" };
         let mut c = Command::new(uc.join(format!("ucode{}", env::consts::EXE_SUFFIX)));
         // on Windows the bundled curl sits next to ucode, it understands the plugins' paths
         let path = match env::var_os("TRM_PATH") {
@@ -286,7 +285,7 @@ impl Engine {
             c.env("CURL_CA_BUNDLE", uc.join("etc").join("ca-bundle.crt"));
         }
         c.arg("-L")
-            .arg(slashed(uc.join(module)))
+            .arg(slashed(uc.join("*.so")))
             .arg("-L")
             .arg(slashed(self.resources.join("lib").join("*.uc")))
             .arg(slashed(script.to_path_buf()))

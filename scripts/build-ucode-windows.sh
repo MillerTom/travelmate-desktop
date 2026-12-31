@@ -26,9 +26,11 @@ PKG_CONFIG_LIBDIR="$W/prefix/lib/pkgconfig" cmake -S ucode -B ucode-build -G "Un
 cmake --build ucode-build -j4 --target ucode fs_lib
 rm -rf "$OUT"; mkdir -p "$OUT/etc"
 find ucode-build -maxdepth 1 \( -name '*.exe' -o -name '*.dll' \) -exec cp {} "$OUT/" \;
+# ucode takes only *.so for a native module, whatever the system calls them
+mv "$OUT/fs.dll" "$OUT/fs.so"
 cp /usr/bin/curl.exe /usr/bin/getent.exe "$OUT/"
 # the MSYS2 libraries these need
-for f in "$OUT"/*.exe "$OUT"/*.dll; do ldd "$f"; done | awk '$3 ~ /^\/usr\/bin\// { print $3 }' | sort -u |
+for f in "$OUT"/*.exe "$OUT"/*.dll "$OUT"/*.so; do ldd "$f"; done | awk '$3 ~ /^\/usr\/bin\// { print $3 }' | sort -u |
 	while read -r lib; do cp -n "$lib" "$OUT/" || true; done
 cp /usr/ssl/certs/ca-bundle.crt "$OUT/etc/ca-bundle.crt"
 ls -l "$OUT"

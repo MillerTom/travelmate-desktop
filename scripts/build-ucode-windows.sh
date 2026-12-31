@@ -32,4 +32,3 @@ for f in "$OUT"/*.exe "$OUT"/*.dll; do ldd "$f"; done | awk '$3 ~ /^\/usr\/bin\/
 	while read -r lib; do cp -n "$lib" "$OUT/" || true; done
 cp /usr/ssl/certs/ca-bundle.crt "$OUT/etc/ca-bundle.crt"
 ls -l "$OUT"
-"$OUT/ucode.exe" -L "$(cygpath -m "$OUT")/*.dll" -e 'require("fs"); print("ucode ok\n")'

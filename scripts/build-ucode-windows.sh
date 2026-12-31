@@ -15,6 +15,11 @@ grep -q '^target_link_libraries(fs_lib libucode)' ucode/CMakeLists.txt ||
 	sed -i 's/^\( *\)target_link_options(fs_lib PRIVATE .*/&\n\1target_link_libraries(fs_lib libucode)/' ucode/CMakeLists.txt
 # GCC on Windows warns about things upstream does not, and upstream builds with -Werror
 sed -i 's/^\([[:space:]]*\)-Werror$/\1-Wno-char-subscripts/' ucode/CMakeLists.txt
+# Windows libraries do not export weak symbols: make the module entry point a normal export
+sed -i -e '/uc_module_init(.*__attribute__((weak));$/s/ __attribute__((weak))//' \
+	-e 's/^void uc_module_entry(\(.*\)) __attribute__((weak));$/__declspec(dllexport) void uc_module_entry(\1);/' \
+	ucode/include/ucode/module.h
+grep -q 'dllexport' ucode/include/ucode/module.h
 cmake -S json-c -B json-c-build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
 	-DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DCMAKE_INSTALL_PREFIX="$W/prefix" -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
 cmake --build json-c-build -j4 >/dev/null; cmake --install json-c-build >/dev/null

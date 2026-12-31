@@ -2,6 +2,7 @@
 mod config;
 mod engine;
 mod manager;
+mod net;
 mod system;
 mod wifi;
 
@@ -82,6 +83,8 @@ struct View {
     addresses: Vec<String>,
     unhandled: Option<String>,
     log: Vec<String>,
+    radios: Vec<String>,
+    conflicts: Vec<String>,
     plugins: Vec<String>,
     can_scan: bool,
 }
@@ -93,6 +96,8 @@ fn view(dirs: State<'_, Dirs>, unhandled: State<'_, Unhandled>) -> View {
         addresses: engine::addresses(),
         unhandled: unhandled.0.lock().unwrap().clone(),
         log: engine.tail(50),
+        radios: wifi::radios(),
+        conflicts: net::conflicts(&net::subnets()),
         plugins: engine.plugins(),
         can_scan: wifi::can_scan(),
     }
@@ -116,7 +121,8 @@ fn save_config(dirs: State<'_, Dirs>, config: Config) -> Result<(), String> {
 #[tauri::command]
 async fn scan() -> Result<Vec<wifi::Network>, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut list = wifi::scan().0;
+        let radio = wifi::radios().into_iter().next().unwrap_or_default();
+        let mut list = wifi::scan(&radio).0;
         list.sort_by_key(|n| std::cmp::Reverse(n.quality));
         list
     })
@@ -139,6 +145,19 @@ async fn allow_click_through(app: tauri::AppHandle, host: String) -> Result<Stri
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// A QR code that lets a phone join a saved network, as an SVG image.
+#[tauri::command]
+fn wifi_qr(ssid: String) -> Result<String, String> {
+    let password = engine::load_login(&format!("wifi:{ssid}"))
+        .map(|l| l.1)
+        .unwrap_or_default();
+    let code = qrcode::QrCode::new(wifi::qr_text(&ssid, &password)).map_err(|e| e.to_string())?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .build())
 }
 
 /// Passwords go to the system's keychain, never into `config.json`.
@@ -205,7 +224,14 @@ fn cli(command: &str) -> ! {
         "--scan" => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&wifi::scan().0).unwrap_or_default()
+                serde_json::to_string_pretty(&{
+                    let radios = wifi::chosen(wifi::radios(), &[], false);
+                    radios
+                        .iter()
+                        .flat_map(|r| wifi::scan(r).0)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
             );
             std::process::exit(0)
         }
@@ -251,7 +277,8 @@ fn main() {
             save_config,
             scan,
             save_login,
-            allow_click_through
+            allow_click_through,
+            wifi_qr
         ])
         .setup(move |app| {
             let dirs = Dirs {
@@ -311,8 +338,13 @@ fn main() {
                 let mut seen = Vec::new();
                 let mut last: Option<Instant> = None;
                 loop {
+                    let cfg = Config::load(&timer.state::<Dirs>().state).unwrap_or_default();
+                    let every = Duration::from_secs(cfg.trm_timeout.max(10).into());
                     let now = engine::addresses();
-                    if now != seen || last.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                    if now != seen || last.is_none_or(|t| t.elapsed() > every) {
+                        if now != seen && last.is_some() {
+                            std::thread::sleep(Duration::from_secs(cfg.trm_triggerdelay.into()));
+                        }
                         seen = now;
                         run_and_show(&timer);
                         last = Some(Instant::now());

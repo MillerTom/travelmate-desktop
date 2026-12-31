@@ -14,7 +14,7 @@ fn main() {
     match name.as_str() {
         "curl" => std::process::exit(curl(&args)),
         "nmcli" | "netsh" | "networksetup" | "ipconfig" | "scutil" | "rasdial" | "svc"
-        | "msmtp" => std::process::exit(wifi(&name, &args)),
+        | "msmtp" | "timedatectl" | "sntp" | "w32tm" => std::process::exit(wifi(&name, &args)),
         "route" => println!("  interface: {}", env::var("IFACE").unwrap_or("en0".into())),
         "ip" => println!(
             "default via 192.0.2.254 dev {}",
@@ -56,8 +56,11 @@ fn wifi(tool: &str, args: &[String]) -> i32 {
     };
     let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
     match tool {
+        "nmcli" if line.ends_with("DEVICE,TYPE device") => {
+            println!("wlan0:wifi\nwlan1:wifi\neth0:ethernet")
+        }
         "nmcli" if line.contains("DEVICE,TYPE,STATE") => println!("en1:wifi:connected"),
-        "nmcli" if line.ends_with("wifi list") => {
+        "nmcli" if line.contains("wifi list") => {
             for n in &scan {
                 let used = if n[0] == joined { "*" } else { " " };
                 let security = if n[3] == "open" { "" } else { "WPA2" };
@@ -84,6 +87,7 @@ fn wifi(tool: &str, args: &[String]) -> i32 {
             }
         }
         "netsh" if line.starts_with("wlan show interfaces") => {
+            println!("    Name : Wi-Fi");
             if let Some(n) = scan.iter().find(|n| n[0] == joined) {
                 println!("    SSID : {joined}\n    Signal : {}%", n[2]);
             }
@@ -100,6 +104,7 @@ fn wifi(tool: &str, args: &[String]) -> i32 {
             join(&arg(2));
         }
         "ipconfig" => return i32::from(joined.is_empty()),
+        "timedatectl" => println!("yes"),
         _ => {}
     }
     0
@@ -310,6 +315,9 @@ fn tests(me: &Path) {
         "rasdial",
         "svc",
         "msmtp",
+        "timedatectl",
+        "sntp",
+        "w32tm",
     ] {
         fs::copy(me, dir.join(format!("{tool}{}", env::consts::EXE_SUFFIX))).unwrap();
     }
@@ -486,6 +494,15 @@ fn router_features(expect: &mut impl FnMut(&str, bool), net: &Net) {
             _ => "scutil --nc start office",
         };
         expect(&format!("{os}: starts the VPN"), at(vpn).is_some());
+        let clock = match os {
+            "linux" => "timedatectl show",
+            "windows" => "w32tm /query",
+            _ => "sntp -t",
+        };
+        expect(
+            &format!("{os}: checks the clock before the e-mail"),
+            at(clock).is_some() && at(clock) < at("msmtp"),
+        );
         expect(
             &format!("{os}: sends the e-mail"),
             at("msmtp -a trm_notify me@example.com").is_some(),
@@ -561,6 +578,45 @@ fn router_features(expect: &mut impl FnMut(&str, bool), net: &Net) {
     expect(
         &format!("proactive: moves to the higher priority network, first run {got}"),
         fs::read_to_string(net.dir.join("joined")).unwrap_or_default() == "Home",
+    );
+
+    // which adapters, and in which order
+    for (extra, want) in [
+        ("", "ifname wlan0"),
+        (r#""trm_revradio":true,"#, "ifname wlan1"),
+        (r#""trm_radio":["wlan1"],"#, "ifname wlan1"),
+    ] {
+        net.connect("linux", "online", &base(extra, two), near);
+        let calls = fs::read_to_string(net.dir.join("args")).unwrap_or_default();
+        let first = calls
+            .lines()
+            .find(|l| l.contains("wifi connect"))
+            .unwrap_or_default();
+        expect(
+            &format!("radios {extra}: joins with {want}"),
+            first.contains(want),
+        );
+    }
+    net.connect(
+        "linux",
+        "online",
+        &base(r#""trm_radio":["gone"],"#, two),
+        near,
+    );
+    expect(
+        "never uses an adapter that was not chosen",
+        !net.dir.join("joined").exists(),
+    );
+    net.connect(
+        "linux",
+        "online",
+        &base("", r#"{"ssid":"Home","hidden":true}"#),
+        near,
+    );
+    let calls = fs::read_to_string(net.dir.join("args")).unwrap_or_default();
+    expect(
+        "joins a hidden network as hidden",
+        calls.contains("hidden yes"),
     );
 
     let got = net.connect("linux", "online", "{ not json", near);

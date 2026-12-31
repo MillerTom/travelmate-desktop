@@ -20,6 +20,7 @@
 
 <section id="home">
  <p id="addresses"></p>
+ <p id="conflicts"></p>
  <p id="unhandled" hidden>No plugin handles <b id="host"></b>.
   <button id="allow">Accept its terms for me, now and next time</button></p>
  <pre id="log"></pre>
@@ -32,6 +33,7 @@
  <div class="row"><input type="text" id="new-ssid" placeholder="Network name" maxlength="32"><button id="add">Add</button></div>
  <p><button id="scan">Scan</button> <span class="muted" id="noscan" hidden>This system does not let apps list networks.</span></p>
  <div id="results"></div>
+ <img id="qr" alt="Wi-Fi QR code" hidden>
 </section>
 
 <section id="settings" hidden>
@@ -51,6 +53,14 @@
  <label>Seconds to wait for a connection <input type="number" id="trm_maxwait" min="1"></label>
  <label>Most networks to add by itself, 0 for no limit <input type="number" id="trm_maxautoadd" min="0"></label>
  <label>Never add these (patterns, one per line) <textarea id="trm_ssidfilter" rows="3"></textarea></label>
+ <label>Seconds between runs <input type="number" id="trm_timeout" min="10"></label>
+ <label>Seconds to wait after the network changes <input type="number" id="trm_triggerdelay" min="0"></label>
+ <label>Wi-Fi adapters to use, one per line, in order (empty for all) <textarea id="trm_radio" rows="2"></textarea></label>
+ <p class="muted">Found: <span id="radios"></span></p>
+ <label><input type="checkbox" id="trm_revradio"> Use the adapters in reverse order</label>
+ <label>VPN for networks added by themselves <input type="text" id="trm_stdvpniface"></label>
+ <label>E-mail from <input type="text" id="trm_mailsender"></label>
+ <label>E-mail subject (&lt;sta&gt; is the network) <input type="text" id="trm_mailtopic"></label>
  <label>Check address <input type="text" id="trm_captiveurl" placeholder="http://detectportal.firefox.com"></label>
  <label>Browser identification <input type="text" id="trm_useragent"></label>
  <label>Services to stop for a welcome page (JSON) <textarea id="services" rows="4" placeholder='{"tailscale":{"down":["tailscale","down"],"up":["tailscale","up"]}}'></textarea></label>

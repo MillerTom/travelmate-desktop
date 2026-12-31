@@ -12,11 +12,13 @@ async function open() {
     trm_enabled: false, trm_captive: true, trm_autoadd: false, trm_proactive: false, trm_netcheck: false,
     trm_eviltwin: false, trm_randomize: false, trm_vpn: false, trm_debug: false, notify: true, trm_mail: false,
     trm_minquality: 35, trm_maxretry: 3, trm_maxwait: 30, trm_maxautoadd: 5, trm_mailreceiver: '',
-    trm_captiveurl: '', trm_useragent: '', trm_ssidfilter: [], services: {}, uplinks: [],
+    trm_captiveurl: '', trm_useragent: '', trm_ssidfilter: [], trm_radio: [], trm_revradio: false,
+    trm_timeout: 120, trm_triggerdelay: 0, trm_stdvpniface: '', trm_mailsender: 'a@b', trm_mailtopic: 't', services: {}, uplinks: [],
   };
   const calls = [];
   const replies = {
-    view: () => ({ addresses: ['en0 192.0.2.2'], unhandled: 'hotel.example', log: [EVIL], plugins: ['meraki', 'generic-click'], can_scan: true }),
+    view: () => ({ addresses: ['en0 192.0.2.2'], unhandled: 'hotel.example', log: [EVIL], plugins: ['meraki', 'generic-click'], can_scan: true, radios: ['wlan0'], conflicts: ['subnet conflict: a and b overlap'] }),
+    wifi_qr: () => '<svg xmlns="http://www.w3.org/2000/svg"/>',
     get_config: () => structuredClone(config),
     scan: () => [{ ssid: EVIL, bssid: 'A8:BB:CC:00:00:01', quality: 70, open: true }],
     connect_now: () => 'Online. No welcome page.',
@@ -63,7 +65,7 @@ test('text from strangers is never markup', async () => {
   const { window, $, click } = await open();
   await click($('scan'));
   await click($('results').querySelector('button'));
-  assert.equal(window.document.querySelectorAll('img').length, 0);
+  assert.equal(window.document.querySelectorAll('#results img, #uplinks img, #log img').length, 0);
   assert.ok($('uplinks').textContent.includes(EVIL));
 });
 
@@ -84,4 +86,17 @@ test('offers to accept the terms of an unhandled portal', async () => {
   const { $, click, calls } = await open();
   await click($('allow'));
   assert.deepEqual(calls.find(([n]) => n === 'allow_click_through')[1], { host: 'hotel.example' });
+});
+
+test('shows conflicts and adapters, and a QR code as an image', async () => {
+  const { window, $, click, saved } = await open();
+  assert.match($('conflicts').textContent, /subnet conflict/);
+  assert.equal($('radios').textContent, 'wlan0');
+  $('new-ssid').value = 'Home';
+  await click($('add'));
+  await click(window.document.querySelector('[title="Let a phone join this network"]'));
+  assert.ok($('qr').src.startsWith('data:image/svg+xml'));
+  $('trm_radio').value = 'wlan1\nwlan0';
+  await click($('save'));
+  assert.deepEqual(saved().trm_radio, ['wlan1', 'wlan0']);
 });

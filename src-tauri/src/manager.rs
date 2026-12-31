@@ -1,6 +1,7 @@
 //! One cycle of travelmate: keep or join a network in order of priority, then get online.
 use crate::config::{Config, Uplink};
 use crate::engine::{load_login, Engine, Outcome};
+use crate::net;
 use crate::system::{os, run_tool, system_path, Os};
 use crate::wifi::{self, Current, Network};
 use serde::{Deserialize, Serialize};
@@ -88,24 +89,32 @@ fn plan(
 }
 
 /// Join an uplink and get online through it.
-fn attempt(engine: &Engine, cfg: &Config, rt: &mut Runtime, up: &Uplink) -> Option<Outcome> {
+fn attempt(
+    engine: &Engine,
+    cfg: &Config,
+    rt: &mut Runtime,
+    up: &Uplink,
+    radio: &str,
+) -> Option<Outcome> {
     engine.log(&format!("joining '{}'", up.ssid));
     let password = load_login(&format!("wifi:{}", up.ssid))
         .map(|l| l.1)
         .unwrap_or_default();
-    if let Err(why) = wifi::join(
-        &up.ssid,
-        &up.bssid,
-        &password,
-        cfg.trm_randomize,
-        &up.macaddr,
-        &engine.state,
-    ) {
+    let request = wifi::Join {
+        ssid: &up.ssid,
+        bssid: &up.bssid,
+        password: &password,
+        random_mac: cfg.trm_randomize,
+        macaddr: &up.macaddr,
+        radio,
+        hidden: up.hidden,
+    };
+    if let Err(why) = wifi::join(&request, &engine.state) {
         engine.log(&format!("could not join '{}': {why}", up.ssid));
         return None;
     }
     let start = Instant::now();
-    while !wifi::connected() {
+    while !wifi::connected(radio) {
         if start.elapsed() > Duration::from_secs(cfg.trm_maxwait.into()) {
             engine.log(&format!("no connection to '{}'", up.ssid));
             return None;
@@ -192,10 +201,15 @@ fn mail(engine: &Engine, cfg: &Config, ssid: &str) {
     if !cfg.trm_mail || to.is_empty() || to.starts_with('-') || to.contains(['\r', '\n']) {
         return;
     }
+    if !net::time_synced() {
+        engine.log("the clock is not synchronised, the e-mail may carry a wrong time");
+    }
     let body = engine.state.join("mail.txt");
+    let ssid = ssid.replace(['\r', '\n'], " ");
     let text = format!(
-        "To: {to}\r\nSubject: travelmate connection to '{}'\r\n\r\n{}\r\n",
-        ssid.replace(['\r', '\n'], " "),
+        "From: {}\r\nTo: {to}\r\nSubject: {}\r\n\r\n{}\r\n",
+        cfg.trm_mailsender,
+        cfg.trm_mailtopic.replace("<sta>", &ssid),
         engine.tail(10).join("\r\n")
     );
     if fs::write(&body, text).is_err() {
@@ -220,6 +234,85 @@ fn mail(engine: &Engine, cfg: &Config, ssid: &str) {
     let _ = fs::remove_file(&body);
 }
 
+/// Keep or join a network with one adapter. Returns the check's result and the network if it
+/// joined one or decided to keep what it has.
+fn run_radio(
+    engine: &Engine,
+    cfg: &mut Config,
+    rt: &mut Runtime,
+    radio: &str,
+) -> Option<(Option<Outcome>, String)> {
+    let (results, current) = wifi::scan(radio);
+    let associated = if wifi::can_scan() {
+        current
+    } else {
+        wifi::connected(radio).then(|| Current {
+            ssid: rt.joined.clone(),
+            bssid: String::new(),
+            quality: 100,
+        })
+    };
+    // as on the router, a connection that got too weak is given up for a better one
+    let associated = associated.filter(|c| {
+        let weak = c.quality < cfg.trm_minquality;
+        if weak {
+            engine.log(&format!(
+                "signal of '{}' is too weak ({}%)",
+                c.ssid, c.quality
+            ));
+        }
+        !weak
+    });
+    let keep = associated.as_ref().map(|c| (None, c.ssid.clone()));
+    // keep a working connection unless a higher priority network should replace it
+    if associated.is_some() && !(cfg.trm_proactive && wifi::can_scan()) {
+        return keep;
+    }
+    let steps = if wifi::can_scan() {
+        plan(engine, cfg, &results, associated.as_ref())
+    } else {
+        without_scan(cfg)
+    };
+    let mut ssid = String::new();
+    for step in steps {
+        match step.op.as_str() {
+            "log" if step.class == "info" || cfg.trm_debug => engine.log(&step.msg),
+            "sta" => {
+                ssid = if step.essid.is_empty() {
+                    step.section
+                } else {
+                    step.essid
+                }
+            }
+            "add" => {
+                ssid = step.essid.clone();
+                engine.log(&format!("added open network '{ssid}'"));
+                cfg.uplinks.push(Uplink {
+                    ssid: step.essid,
+                    vpn: cfg.trm_stdvpniface.clone(),
+                    auto: true,
+                    ..Uplink::default()
+                });
+            }
+            "keep" => return keep,
+            "try" => {
+                let Some(up) = cfg.uplinks.iter().find(|u| u.ssid == ssid).cloned() else {
+                    continue;
+                };
+                match attempt(engine, cfg, rt, &up, radio) {
+                    Some(outcome) => {
+                        rt.failures.remove(&up.ssid);
+                        return Some((Some(outcome), up.ssid));
+                    }
+                    None => count_failure(engine, cfg, rt, &up.ssid),
+                }
+            }
+            _ => {}
+        }
+    }
+    keep
+}
+
 /// One run. Returns the result of the online check.
 pub fn cycle(engine: &Engine) -> Outcome {
     let mut cfg = match Config::load(&engine.state) {
@@ -233,91 +326,43 @@ pub fn cycle(engine: &Engine) -> Outcome {
     let mut rt = Runtime::load(engine);
     let mut result = None;
     let mut used = String::new();
+    let mut joined_now = false;
 
+    let radios = wifi::chosen(wifi::radios(), &cfg.trm_radio, cfg.trm_revradio);
     if cfg.trm_enabled {
         revive(engine, &mut cfg, &mut rt);
-        let (results, current) = wifi::scan();
-        let associated = if wifi::can_scan() {
-            current.clone()
-        } else {
-            wifi::connected().then(|| Current {
-                ssid: rt.joined.clone(),
-                bssid: String::new(),
-                quality: 100,
-            })
-        };
-        // as on the router, a connection that got too weak is given up for a better one
-        let associated = associated.filter(|c| {
-            let weak = c.quality < cfg.trm_minquality;
-            if weak {
-                engine.log(&format!(
-                    "signal of '{}' is too weak ({}%)",
-                    c.ssid, c.quality
-                ));
-            }
-            !weak
-        });
-        // keep a working connection unless a higher priority network should replace it
-        if associated.is_none() || (cfg.trm_proactive && wifi::can_scan()) {
-            let steps = if wifi::can_scan() {
-                plan(engine, &cfg, &results, associated.as_ref())
-            } else if associated.is_none() {
-                without_scan(&cfg)
-            } else {
-                Vec::new()
-            };
-            let mut ssid = String::new();
-            for step in steps {
-                match step.op.as_str() {
-                    "log" if step.class == "info" || cfg.trm_debug => engine.log(&step.msg),
-                    "sta" => {
-                        ssid = if step.essid.is_empty() {
-                            step.section
-                        } else {
-                            step.essid
-                        }
-                    }
-                    "add" => {
-                        ssid = step.essid.clone();
-                        engine.log(&format!("added open network '{ssid}'"));
-                        cfg.uplinks.push(Uplink {
-                            ssid: step.essid,
-                            auto: true,
-                            ..Uplink::default()
-                        });
-                    }
-                    "keep" => break,
-                    "try" => {
-                        let Some(up) = cfg.uplinks.iter().find(|u| u.ssid == ssid).cloned() else {
-                            continue;
-                        };
-                        match attempt(engine, &cfg, &mut rt, &up) {
-                            Some(outcome) => {
-                                rt.failures.remove(&up.ssid);
-                                result = Some(outcome);
-                                used = up.ssid;
-                                break;
-                            }
-                            None => count_failure(engine, &mut cfg, &mut rt, &up.ssid),
-                        }
-                    }
-                    _ => {}
-                }
+        // travelmate walks the radios in order and stops at the first uplink that works
+        for radio in &radios {
+            if let Some((outcome, ssid)) = run_radio(engine, &mut cfg, &mut rt, radio) {
+                joined_now = outcome.is_some();
+                (result, used) = (outcome, ssid);
+                break;
             }
         }
     }
 
     // which network are we on, as far as the system tells
     let on = if used.is_empty() {
-        match wifi::scan().1 {
+        match radios.iter().find_map(|r| wifi::scan(r).1) {
             Some(c) => c.ssid,
             // only while we manage Wi-Fi is the remembered name likely to be right
-            None if cfg.trm_enabled && !wifi::can_scan() && wifi::connected() => rt.joined.clone(),
+            None if cfg.trm_enabled
+                && !wifi::can_scan()
+                && radios.iter().any(|r| wifi::connected(r)) =>
+            {
+                rt.joined.clone()
+            }
             None => String::new(),
         }
     } else {
         used.clone()
     };
+    for warning in net::conflicts(&net::subnets()) {
+        // say it once, not every run
+        if !engine.tail(50).iter().any(|l| l.ends_with(&warning)) {
+            engine.log(&warning);
+        }
+    }
     let up = cfg.uplinks.iter().find(|u| u.ssid == on).cloned();
     let outcome = result.unwrap_or_else(|| engine.check(&cfg, up.as_ref()));
     if let Some(up) = &up {
@@ -325,7 +370,8 @@ pub fn cycle(engine: &Engine) -> Outcome {
             vpn(engine, &cfg, &mut rt, up);
         }
     }
-    if !used.is_empty() {
+    // mail only after a new connection, not for one that was kept
+    if joined_now {
         mail(engine, &cfg, &used);
     }
     // only what this run changed: never overwrite edits made meanwhile with a stale copy

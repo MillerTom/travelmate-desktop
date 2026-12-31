@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+- Choose Wi-Fi adapters and their order, hidden networks, run interval and trigger delay.
+- Subnet conflict warnings, clock check before e-mail, Wi-Fi QR codes, mail sender and subject.
+- `SHA256SUMS` matches the published file names.
+
 ## 0.2.0
 - travelmate's router features: saved networks by priority, autoadd, filters, retries, VPN, services, e-mail.
 - A window to manage them, desktop notifications and command line.

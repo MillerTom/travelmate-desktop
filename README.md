@@ -39,10 +39,16 @@ Your own plugins go in the app's data folder under `plugins/`, with rules in `po
 | VPN after login (`nmcli`, `rasdial`, `scutil`) | yes | yes | yes |
 | Stop services for the login | yes | yes | yes |
 | E-mail through `msmtp`, desktop notifications | yes | notifications | yes |
+| Choose Wi-Fi adapters and their order | yes | yes | one adapter |
+| Hidden networks | yes | yes | if saved by macOS |
+| Run interval and delay after a network change | yes | yes | yes |
+| Warning when networks overlap (subnet conflict) | yes | yes | yes |
+| Clock check before e-mail (`timedatectl`, `w32tm`, `sntp`) | yes | yes | yes |
+| QR code to pass a saved network to a phone | yes | yes | yes |
 | Status, scan and connect on the command line | yes | yes | status, connect |
 
-Not carried over, because they belong to a router: its own access point and QR codes, multiple radios,
-subnet conflict warnings and time sync.
+Not carried over, because it is the router's job and not the laptop's: running an access point for other devices.
+A custom ucode mail template is not supported either, the subject and sender can be set.
 
 Wi-Fi control is tested against fake system tools on all three systems, **not yet on real Linux or Windows
 hardware**. On Windows, parsing `netsh` output in other languages than English is untested. On macOS, save a

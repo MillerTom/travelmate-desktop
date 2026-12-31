@@ -7,9 +7,10 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 const FLAGS = ['trm_enabled', 'trm_captive', 'trm_autoadd', 'trm_proactive', 'trm_netcheck', 'trm_eviltwin',
-  'trm_randomize', 'trm_vpn', 'trm_debug', 'notify', 'trm_mail'];
-const NUMBERS = ['trm_minquality', 'trm_maxretry', 'trm_maxwait', 'trm_maxautoadd'];
-const TEXTS = ['trm_mailreceiver', 'trm_captiveurl', 'trm_useragent'];
+  'trm_randomize', 'trm_vpn', 'trm_debug', 'trm_revradio', 'notify', 'trm_mail'];
+const NUMBERS = ['trm_minquality', 'trm_maxretry', 'trm_maxwait', 'trm_maxautoadd', 'trm_timeout', 'trm_triggerdelay'];
+const TEXTS = ['trm_mailreceiver', 'trm_captiveurl', 'trm_useragent', 'trm_stdvpniface', 'trm_mailsender',
+  'trm_mailtopic'];
 let config = null;
 let plugins = [];
 
@@ -24,6 +25,8 @@ const refresh = () => attempt(async () => {
   $('unhandled').hidden = !view.unhandled;
   $('host').textContent = view.unhandled ?? '';
   $('log').textContent = view.log.join('\n');
+  $('conflicts').textContent = view.conflicts.join('. ');
+  $('radios').textContent = view.radios.join(', ') || 'none';
   $('scan').disabled = !view.can_scan;
   $('noscan').hidden = view.can_scan;
 });
@@ -57,6 +60,14 @@ function card(up, i) {
   services.onchange = () => { up.services = services.value.split(/\s+/).filter(Boolean); store(); };
   const revive = el('input', { type: 'number', min: 0, value: up.revive, title: 'Enable again after this many runs' });
   revive.onchange = () => { up.revive = Number(revive.value) || 0; store(); };
+  const hidden = el('input', { type: 'checkbox', checked: up.hidden });
+  hidden.onchange = () => { up.hidden = hidden.checked; store(); };
+  const qr = button('Show QR code', 'Let a phone join this network', () => attempt(async () => {
+    const svg = await invoke('wifi_qr', { ssid: up.ssid });
+    // an image cannot run scripts
+    $('qr').src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    $('qr').hidden = false;
+  }));
   return el('div', { className: 'net' },
     el('div', { className: 'row' },
       el('label', {}, enabled, ' ' + up.ssid + (up.auto ? ' (added)' : '')),
@@ -66,7 +77,8 @@ function card(up, i) {
     el('details', {}, el('summary', { textContent: 'Details' }), password, plugin,
       field(up, 'login', 'Saved login for the plugin'), field(up, 'bssid', 'Only this access point (BSSID)'),
       field(up, 'vpn', 'VPN connection name'), field(up, 'macaddr', 'MAC address to use (Linux)'), services,
-      el('label', {}, 'Re-enable after failed attempts, in runs (0 never)', revive)));
+      el('label', {}, 'Re-enable after failed attempts, in runs (0 never)', revive),
+      el('label', {}, hidden, ' Hidden network'), qr));
 }
 
 function draw() {
@@ -75,7 +87,7 @@ function draw() {
 
 function add(ssid) {
   if (!ssid || config.uplinks.some((u) => u.ssid === ssid)) return;
-  config.uplinks.push({ ssid, bssid: '', enabled: true, script: '', login: '', vpn: '', macaddr: '', services: [], revive: 0, auto: false });
+  config.uplinks.push({ ssid, bssid: '', enabled: true, script: '', login: '', vpn: '', macaddr: '', services: [], revive: 0, hidden: false, auto: false });
   store().then(draw);
 }
 
@@ -86,6 +98,7 @@ async function load() {
     FLAGS.forEach((k) => { $(k).checked = config[k]; });
     NUMBERS.concat(TEXTS).forEach((k) => { $(k).value = config[k]; });
     $('trm_ssidfilter').value = config.trm_ssidfilter.join('\n');
+    $('trm_radio').value = config.trm_radio.join('\n');
     $('services').value = Object.keys(config.services).length ? JSON.stringify(config.services, null, 1) : '';
     draw();
   });
@@ -125,6 +138,7 @@ $('save').onclick = () => attempt(async () => {
   NUMBERS.forEach((k) => { config[k] = Number($(k).value) || 0; });
   TEXTS.forEach((k) => { config[k] = $(k).value.trim(); });
   config.trm_ssidfilter = $('trm_ssidfilter').value.split('\n').map((s) => s.trim()).filter(Boolean);
+  config.trm_radio = $('trm_radio').value.split('\n').map((s) => s.trim()).filter(Boolean);
   config.services = JSON.parse($('services').value || '{}');
   await store();
 });

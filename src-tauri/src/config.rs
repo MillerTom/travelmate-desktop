@@ -28,6 +28,19 @@ pub struct Config {
     pub trm_maxretry: u32,
     /// Seconds to wait for a connection.
     pub trm_maxwait: u32,
+    /// Seconds between runs.
+    pub trm_timeout: u32,
+    /// Seconds to let a changed network settle before a run.
+    pub trm_triggerdelay: u32,
+    /// Wi-Fi adapters to use, in this order. Empty for all.
+    pub trm_radio: Vec<String>,
+    /// Use the adapters in reverse order.
+    pub trm_revradio: bool,
+    /// VPN given to networks added by autoadd.
+    pub trm_stdvpniface: String,
+    pub trm_mailsender: String,
+    /// Subject, `<sta>` stands for the network.
+    pub trm_mailtopic: String,
     pub trm_captiveurl: String,
     pub trm_useragent: String,
     /// Bring up a network's VPN after it is online.
@@ -64,6 +77,8 @@ pub struct Uplink {
     pub services: Vec<String>,
     /// Enable again after this many cycles if the retry limit disabled it, 0 never.
     pub revive: u32,
+    /// The network does not broadcast its name (Linux and Windows).
+    pub hidden: bool,
     /// Added by autoadd.
     pub auto: bool,
 }
@@ -91,6 +106,13 @@ impl Default for Config {
             trm_minquality: 35,
             trm_maxretry: 3,
             trm_maxwait: 30,
+            trm_timeout: 120,
+            trm_triggerdelay: 0,
+            trm_radio: Vec::new(),
+            trm_revradio: false,
+            trm_stdvpniface: String::new(),
+            trm_mailsender: "no-reply@travelmate".into(),
+            trm_mailtopic: "travelmate connection to '<sta>'".into(),
             trm_captiveurl: String::new(),
             trm_useragent: String::new(),
             trm_vpn: false,
@@ -117,6 +139,7 @@ impl Default for Uplink {
             macaddr: String::new(),
             services: Vec::new(),
             revive: 0,
+            hidden: false,
             auto: false,
         }
     }
@@ -158,6 +181,14 @@ impl Config {
             // these end up as arguments of system tools
             if u.vpn.starts_with('-') || u.ssid.starts_with('-') {
                 return Err("names must not start with '-'".into());
+            }
+        }
+        if self.trm_radio.iter().any(|r| r.starts_with('-')) {
+            return Err("names must not start with '-'".into());
+        }
+        for header in [&self.trm_mailsender, &self.trm_mailtopic] {
+            if header.contains(['\r', '\n']) {
+                return Err("mail settings must be one line".into());
             }
         }
         if !self.trm_captiveurl.is_empty() && !self.trm_captiveurl.starts_with("http") {

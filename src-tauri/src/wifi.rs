@@ -128,40 +128,107 @@ pub fn mac_device(ports: &str) -> Option<String> {
     rest.split_whitespace().next().map(str::to_string)
 }
 
-fn device() -> String {
-    mac_device(&tool("networksetup", &["-listallhardwareports"]).1).unwrap_or_default()
+/// The Wi-Fi adapters of this system.
+pub fn radios() -> Vec<String> {
+    match os() {
+        Os::Mac => mac_device(&tool("networksetup", &["-listallhardwareports"]).1)
+            .into_iter()
+            .collect(),
+        Os::Linux => tool("nmcli", &["-t", "-f", "DEVICE,TYPE", "device"])
+            .1
+            .lines()
+            .filter_map(|l| l.strip_suffix(":wifi").map(str::to_string))
+            .collect(),
+        Os::Windows => parse_netsh_radios(&tool("netsh", &["wlan", "show", "interfaces"]).1),
+    }
 }
 
-/// Networks in range and the current connection.
-pub fn scan() -> (Vec<Network>, Option<Current>) {
+/// The adapter names of `netsh wlan show interfaces`.
+pub fn parse_netsh_radios(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(value)
+        .filter(|(k, _)| *k == "Name")
+        .map(|(_, v)| v.to_string())
+        .collect()
+}
+
+/// travelmate's `trm_radio` and `trm_revradio`: which adapters, in which order. A radio of ""
+/// means "whatever the system picks".
+pub fn chosen(available: Vec<String>, wanted: &[String], reverse: bool) -> Vec<String> {
+    let mut list: Vec<String> = if wanted.is_empty() {
+        available
+    } else {
+        wanted
+            .iter()
+            .filter(|w| available.contains(w))
+            .cloned()
+            .collect()
+    };
+    if reverse {
+        list.reverse();
+    }
+    // never fall back to an adapter the user did not choose
+    if list.is_empty() && wanted.is_empty() {
+        list.push(String::new());
+    }
+    list
+}
+
+/// The block of `netsh wlan show interfaces` that describes one adapter.
+fn netsh_block(text: &str, radio: &str) -> String {
+    if radio.is_empty() {
+        return text.to_string();
+    }
+    let mut inside = false;
+    text.lines()
+        .filter(|l| {
+            if let Some(("Name", v)) = value(l) {
+                inside = v == radio;
+            }
+            inside
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Networks in range of an adapter and what it is connected to.
+pub fn scan(radio: &str) -> (Vec<Network>, Option<Current>) {
     match os() {
-        Os::Linux => parse_nmcli(
-            &tool(
-                "nmcli",
-                &[
-                    "-t",
-                    "-f",
-                    "IN-USE,BSSID,SIGNAL,SECURITY,SSID",
-                    "device",
-                    "wifi",
-                    "list",
-                ],
+        Os::Linux => {
+            let mut args = vec![
+                "-t",
+                "-f",
+                "IN-USE,BSSID,SIGNAL,SECURITY,SSID",
+                "device",
+                "wifi",
+                "list",
+            ];
+            if !radio.is_empty() {
+                args.extend(["ifname", radio]);
+            }
+            parse_nmcli(&tool("nmcli", &args).1)
+        }
+        Os::Windows => {
+            let interface = format!("interface={radio}");
+            let mut args = vec!["wlan", "show", "networks", "mode=bssid"];
+            if !radio.is_empty() {
+                args.push(&interface);
+            }
+            let state = tool("netsh", &["wlan", "show", "interfaces"]).1;
+            (
+                parse_netsh_networks(&tool("netsh", &args).1),
+                parse_netsh_current(&netsh_block(&state, radio)),
             )
-            .1,
-        ),
-        Os::Windows => (
-            parse_netsh_networks(&tool("netsh", &["wlan", "show", "networks", "mode=bssid"]).1),
-            parse_netsh_current(&tool("netsh", &["wlan", "show", "interfaces"]).1),
-        ),
+        }
         Os::Mac => (Vec::new(), None),
     }
 }
 
-/// True if Wi-Fi has an address.
-pub fn connected() -> bool {
+/// True if the adapter is connected.
+pub fn connected(radio: &str) -> bool {
     match os() {
-        Os::Mac => tool("ipconfig", &["getifaddr", &device()]).0 == 0,
-        _ => scan().1.is_some(),
+        Os::Mac => tool("ipconfig", &["getifaddr", radio]).0 == 0,
+        _ => scan(radio).1.is_some(),
     }
 }
 
@@ -172,8 +239,22 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// The text phones understand in a Wi-Fi QR code.
+pub fn qr_text(ssid: &str, password: &str) -> String {
+    let escape = |s: &str| {
+        s.chars()
+            .flat_map(|c| {
+                let special = matches!(c, '\\' | ';' | ',' | ':' | '"');
+                special.then_some('\\').into_iter().chain([c])
+            })
+            .collect::<String>()
+    };
+    let kind = if password.is_empty() { "nopass" } else { "WPA" };
+    format!("WIFI:T:{kind};S:{};P:{};;", escape(ssid), escape(password))
+}
+
 /// A Windows profile for an open or WPA2 network.
-pub fn windows_profile(ssid: &str, password: &str, random_mac: bool) -> String {
+pub fn windows_profile(ssid: &str, password: &str, random_mac: bool, hidden: bool) -> String {
     let name = xml(ssid);
     let security = if password.is_empty() {
         "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string()
@@ -184,24 +265,37 @@ pub fn windows_profile(ssid: &str, password: &str, random_mac: bool) -> String {
         )
     };
     format!(
-        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>manual</connectionMode><MSM><security>{security}</security></MSM><MacRandomization xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v3\"><enableRandomization>{random_mac}</enableRandomization></MacRandomization></WLANProfile>"
+        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID><nonBroadcast>{hidden}</nonBroadcast></SSIDConfig><connectionType>ESS</connectionType><connectionMode>manual</connectionMode><MSM><security>{security}</security></MSM><MacRandomization xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v3\"><enableRandomization>{random_mac}</enableRandomization></MacRandomization></WLANProfile>"
     )
 }
 
-/// Join a network. An empty password uses what the system has saved (Linux, Windows) or
-/// means an open network.
-pub fn join(
-    ssid: &str,
-    bssid: &str,
-    password: &str,
-    random_mac: bool,
-    macaddr: &str,
-    scratch: &Path,
-) -> Result<(), String> {
+/// What to join and how.
+pub struct Join<'a> {
+    pub ssid: &'a str,
+    /// One access point, empty for any.
+    pub bssid: &'a str,
+    /// Empty uses what the system has saved (Linux, Windows) or means an open network.
+    pub password: &'a str,
+    pub random_mac: bool,
+    pub macaddr: &'a str,
+    /// The adapter, empty for the system's choice.
+    pub radio: &'a str,
+    pub hidden: bool,
+}
+
+pub fn join(to: &Join, scratch: &Path) -> Result<(), String> {
+    let Join {
+        ssid,
+        bssid,
+        password,
+        random_mac,
+        macaddr,
+        radio,
+        hidden,
+    } = *to;
     let (code, text) = match os() {
         Os::Mac => {
-            let dev = device();
-            let mut args = vec!["-setairportnetwork", dev.as_str(), ssid];
+            let mut args = vec!["-setairportnetwork", radio, ssid];
             if !password.is_empty() {
                 args.push(password);
             }
@@ -233,7 +327,11 @@ pub fn join(
                 );
             }
             if saved {
-                tool("nmcli", &["connection", "up", "id", ssid])
+                let mut args = vec!["connection", "up", "id", ssid];
+                if !radio.is_empty() {
+                    args.extend(["ifname", radio]);
+                }
+                tool("nmcli", &args)
             } else {
                 let mut args = vec!["device", "wifi", "connect", ssid];
                 if !password.is_empty() {
@@ -241,6 +339,12 @@ pub fn join(
                 }
                 if !bssid.is_empty() {
                     args.extend(["bssid", bssid]);
+                }
+                if !radio.is_empty() {
+                    args.extend(["ifname", radio]);
+                }
+                if hidden {
+                    args.extend(["hidden", "yes"]);
                 }
                 tool("nmcli", &args)
             }
@@ -250,7 +354,7 @@ pub fn join(
             let known = tool("netsh", &["wlan", "show", "profile", &name]).0 == 0;
             if !known || !password.is_empty() {
                 let file = scratch.join("wlan-profile.xml");
-                std::fs::write(&file, windows_profile(ssid, password, random_mac))
+                std::fs::write(&file, windows_profile(ssid, password, random_mac, hidden))
                     .map_err(|e| e.to_string())?;
                 let added = tool(
                     "netsh",
@@ -267,7 +371,12 @@ pub fn join(
                     return Err(added.1.trim().to_string());
                 }
             }
-            tool("netsh", &["wlan", "connect", &name])
+            let interface = format!("interface={radio}");
+            let mut args = vec!["wlan", "connect", name.as_str()];
+            if !radio.is_empty() {
+                args.push(&interface);
+            }
+            tool("netsh", &args)
         }
     };
     if code == 0 {
@@ -303,8 +412,23 @@ mod tests {
     }
 
     #[test]
+    fn qr_text_escapes() {
+        assert_eq!(qr_text("a;b", "p:w"), r"WIFI:T:WPA;S:a\;b;P:p\:w;;");
+        assert_eq!(qr_text("open", ""), "WIFI:T:nopass;S:open;P:;;");
+    }
+
+    #[test]
+    fn chooses_radios() {
+        let have = || vec!["wlan0".to_string(), "wlan1".to_string()];
+        assert_eq!(chosen(have(), &[], true), ["wlan1", "wlan0"]);
+        assert_eq!(chosen(have(), &["wlan1".into()], false), ["wlan1"]);
+        assert!(chosen(have(), &["gone".into()], false).is_empty());
+        assert_eq!(chosen(Vec::new(), &[], false), [""]);
+    }
+
+    #[test]
     fn a_profile_cannot_be_broken_out_of() {
-        let p = windows_profile("<a&b>", "\"pw\"", true);
+        let p = windows_profile("<a&b>", "\"pw\"", true, false);
         assert!(p.contains("&lt;a&amp;b&gt;") && p.contains("&quot;pw&quot;"));
     }
 }

@@ -13,7 +13,7 @@ async function open() {
     trm_eviltwin: false, trm_randomize: false, trm_vpn: false, trm_debug: false, notify: true, trm_mail: false,
     trm_minquality: 35, trm_maxretry: 3, trm_maxwait: 30, trm_maxautoadd: 5, trm_mailreceiver: '',
     trm_captiveurl: '', trm_useragent: '', trm_ssidfilter: [], trm_radio: [], trm_revradio: false,
-    trm_timeout: 120, trm_triggerdelay: 0, trm_stdvpniface: '', trm_mailsender: 'a@b', trm_mailtopic: 't', services: {}, uplinks: [],
+    trm_timeout: 120, trm_triggerdelay: 0, trm_stdvpniface: '', trm_mailsender: 'a@b', trm_mailtopic: 't', ap_ssid: '', ap_radio: '', services: {}, uplinks: [],
   };
   const calls = [];
   const replies = {
@@ -99,4 +99,14 @@ test('shows conflicts and adapters, and a QR code as an image', async () => {
   $('trm_radio').value = 'wlan1\nwlan0';
   await click($('save'));
   assert.deepEqual(saved().trm_radio, ['wlan1', 'wlan0']);
+});
+
+test('starts the hotspot with the password kept out of the settings', async () => {
+  const { $, click, calls, saved } = await open();
+  $('ap_ssid').value = 'Travel';
+  $('ap_key').value = 'long enough';
+  await click($('ap_on'));
+  assert.equal(saved().ap_ssid, 'Travel');
+  assert.ok(!JSON.stringify(saved()).includes('long enough'));
+  assert.deepEqual(calls.find(([n]) => n === 'switch_hotspot')[1], { on: true });
 });

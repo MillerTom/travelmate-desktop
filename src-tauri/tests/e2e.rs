@@ -14,7 +14,9 @@ fn main() {
     match name.as_str() {
         "curl" => std::process::exit(curl(&args)),
         "nmcli" | "netsh" | "networksetup" | "ipconfig" | "scutil" | "rasdial" | "svc"
-        | "msmtp" | "timedatectl" | "sntp" | "w32tm" => std::process::exit(wifi(&name, &args)),
+        | "msmtp" | "timedatectl" | "sntp" | "w32tm" | "powershell" => {
+            std::process::exit(wifi(&name, &args))
+        }
         "route" => println!("  interface: {}", env::var("IFACE").unwrap_or("en0".into())),
         "ip" => println!(
             "default via 192.0.2.254 dev {}",
@@ -105,6 +107,19 @@ fn wifi(tool: &str, args: &[String]) -> i32 {
         }
         "ipconfig" => return i32::from(joined.is_empty()),
         "timedatectl" => println!("yes"),
+        "powershell" => record(
+            &dir,
+            &format!(
+                "hotspot {} {}",
+                env::var("TRM_AP").unwrap_or_default(),
+                env::var("TRM_AP_SSID").unwrap_or_default()
+            ),
+        ),
+        "msmtp" => {
+            let mut mail = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut mail).unwrap();
+            fs::write(dir.join("mail"), mail).unwrap();
+        }
         _ => {}
     }
     0
@@ -257,6 +272,15 @@ impl Net {
         self.run("--connect", os, mode, "en0")
     }
 
+    fn hotspot_password(&self, password: &str) {
+        let file = self.dir.join("password");
+        if password.is_empty() {
+            let _ = fs::remove_file(file);
+        } else {
+            fs::write(file, password).unwrap();
+        }
+    }
+
     fn config(&self) -> String {
         fs::read_to_string(self.state.join("config.json")).unwrap_or_default()
     }
@@ -279,7 +303,13 @@ impl Net {
             .env("TRM_RESOURCES", &self.resources)
             .env("TRM_STATE_DIR", &self.state)
             .env("TRM_ADMIN_DIR", &self.admin)
-            .env("TRM_FAKE_LOGIN", "alice:p&ss")
+            .env(
+                "TRM_FAKE_LOGIN",
+                format!(
+                    "alice:{}",
+                    fs::read_to_string(self.dir.join("password")).unwrap_or("p&ss".into())
+                ),
+            )
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -318,6 +348,7 @@ fn tests(me: &Path) {
         "timedatectl",
         "sntp",
         "w32tm",
+        "powershell",
     ] {
         fs::copy(me, dir.join(format!("{tool}{}", env::consts::EXE_SUFFIX))).unwrap();
     }
@@ -618,6 +649,53 @@ fn router_features(expect: &mut impl FnMut(&str, bool), net: &Net) {
         "joins a hidden network as hidden",
         calls.contains("hidden yes"),
     );
+
+    // travelmate's mail template
+    fs::write(
+        net.state.join("mail.template"),
+        "<p>{% if (station_id): %}on {{ station_id }} via {{ board.system }}{% endif %}</p>\n",
+    )
+    .unwrap();
+    let extra = r#""trm_mail":true,"trm_mailreceiver":"me@example.com","#;
+    net.connect("linux", "online", &base(extra, two), near);
+    let mail = fs::read_to_string(net.dir.join("mail")).unwrap_or_default();
+    expect(
+        "renders the user's mail template",
+        mail.contains(&format!("<p>on Home via {}</p>", env::consts::OS))
+            && mail.contains("Content-Type: text/html"),
+    );
+    fs::remove_file(net.state.join("mail.template")).unwrap();
+
+    // the access point; TRM_FAKE_LOGIN gives its password as "p&ss", too short
+    let ap = r#"{"ap_ssid":"Travel","ap_radio":"wlan1"}"#;
+    for os in ["linux", "windows", "macos"] {
+        fs::write(net.state.join("config.json"), ap).unwrap();
+        let _ = fs::remove_file(net.dir.join("args"));
+        net.run("--hotspot-on", os, "online", "en0");
+        let calls = fs::read_to_string(net.dir.join("args")).unwrap_or_default();
+        expect(
+            &format!("{os}: refuses a hotspot with a short password"),
+            !calls.contains("hotspot"),
+        );
+        net.hotspot_password("long enough");
+        net.run("--hotspot-on", os, "online", "en0");
+        net.run("--hotspot-off", os, "online", "en0");
+        net.hotspot_password("");
+        let calls = fs::read_to_string(net.dir.join("args")).unwrap_or_default();
+        let ok = match os {
+            "linux" => {
+                calls.contains(
+                    "device wifi hotspot ifname wlan1 con-name travelmate-hotspot ssid Travel",
+                ) && calls.contains("connection down travelmate-hotspot")
+            }
+            "windows" => calls.contains("hotspot on Travel") && calls.contains("hotspot off"),
+            _ => !calls.contains("hotspot"),
+        };
+        expect(
+            &format!("{os}: starts and stops the hotspot as the system allows"),
+            ok,
+        );
+    }
 
     let got = net.connect("linux", "online", "{ not json", near);
     expect(

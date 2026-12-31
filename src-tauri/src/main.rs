@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod config;
 mod engine;
+mod hotspot;
+#[cfg(target_os = "macos")]
+mod macwifi;
 mod manager;
 mod net;
 mod system;
@@ -119,7 +122,12 @@ fn save_config(dirs: State<'_, Dirs>, config: Config) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scan() -> Result<Vec<wifi::Network>, String> {
+async fn scan(_app: tauri::AppHandle) -> Result<Vec<wifi::Network>, String> {
+    #[cfg(target_os = "macos")]
+    if !macwifi::allowed() {
+        let _ = _app.run_on_main_thread(macwifi::ask);
+        return Err("Allow Travelmate to use your location, then scan again. macOS needs it to name networks.".into());
+    }
     tauri::async_runtime::spawn_blocking(|| {
         let radio = wifi::radios().into_iter().next().unwrap_or_default();
         let mut list = wifi::scan(&radio).0;
@@ -158,6 +166,24 @@ fn wifi_qr(ssid: String) -> Result<String, String> {
         .render::<qrcode::render::svg::Color>()
         .min_dimensions(220, 220)
         .build())
+}
+
+fn set_hotspot(dirs: &Dirs, on: bool) -> Result<(), String> {
+    if !on {
+        return hotspot::stop(&dirs.resources);
+    }
+    let cfg = Config::load(&dirs.state)?;
+    let password = engine::load_login(&format!("wifi:{}", cfg.ap_ssid))
+        .map(|l| l.1)
+        .unwrap_or_default();
+    hotspot::start(&dirs.resources, &cfg.ap_radio, &cfg.ap_ssid, &password)
+}
+
+#[tauri::command]
+async fn switch_hotspot(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_hotspot(&app.state::<Dirs>(), on))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Passwords go to the system's keychain, never into `config.json`.
@@ -209,11 +235,11 @@ fn cli(command: &str) -> ! {
                 dir.join("../lib/Travelmate Desktop/resources")
             }
         });
-    let engine = Dirs {
+    let dirs = Dirs {
         resources,
         state: state_dir(),
-    }
-    .engine();
+    };
+    let engine = dirs.engine();
     let config = || {
         Config::load(&engine.state).unwrap_or_else(|why| {
             eprintln!("{why}");
@@ -234,6 +260,13 @@ fn cli(command: &str) -> ! {
                 .unwrap_or_default()
             );
             std::process::exit(0)
+        }
+        "--hotspot-on" | "--hotspot-off" => {
+            let result = set_hotspot(&dirs, command == "--hotspot-on");
+            if let Err(why) = &result {
+                eprintln!("{why}");
+            }
+            std::process::exit(i32::from(result.is_err()) * 2)
         }
         "--status" => {
             let cfg = config();
@@ -261,9 +294,17 @@ fn cli(command: &str) -> ! {
 }
 
 fn main() {
-    if let Some(command) = std::env::args()
-        .find(|a| ["--check", "--connect", "--scan", "--status"].contains(&a.as_str()))
-    {
+    if let Some(command) = std::env::args().find(|a| {
+        [
+            "--check",
+            "--connect",
+            "--scan",
+            "--status",
+            "--hotspot-on",
+            "--hotspot-off",
+        ]
+        .contains(&a.as_str())
+    }) {
         cli(&command);
     }
     let background = std::env::args().any(|a| a == "--background");
@@ -278,7 +319,8 @@ fn main() {
             scan,
             save_login,
             allow_click_through,
-            wifi_qr
+            wifi_qr,
+            switch_hotspot
         ])
         .setup(move |app| {
             let dirs = Dirs {

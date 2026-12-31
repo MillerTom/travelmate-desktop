@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>NSLocationUsageDescription</key>
+  <string>macOS only tells an app the names of Wi-Fi networks if it may use your location. Travelmate does not record where you are.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>macOS only tells an app the names of Wi-Fi networks if it may use your location. Travelmate does not record where you are.</string>
+</dict></plist>

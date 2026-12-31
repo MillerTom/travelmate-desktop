@@ -206,11 +206,31 @@ fn mail(engine: &Engine, cfg: &Config, ssid: &str) {
     }
     let body = engine.state.join("mail.txt");
     let ssid = ssid.replace(['\r', '\n'], " ");
+    let log = engine.tail(10).join("\n");
+    // travelmate's mail template, if there is one, with the variables the router gives it
+    let rendered = engine.template("mail.template").and_then(|template| {
+        let vars = serde_json::json!({
+            "banner": concat!("Travelmate Desktop ", env!("CARGO_PKG_VERSION")),
+            "board": { "system": env::consts::OS, "model": env::consts::ARCH },
+            "status": log,
+            "station_id": ssid,
+        });
+        engine.script(
+            "mail.uc",
+            &[("TRM_TEMPLATE", template), ("TRM_MAIL", vars.to_string())],
+        )
+    });
+    let content = rendered.unwrap_or(log);
+    let kind = if content.trim_start().starts_with('<') {
+        "text/html"
+    } else {
+        "text/plain"
+    };
     let text = format!(
-        "From: {}\r\nTo: {to}\r\nSubject: {}\r\n\r\n{}\r\n",
+        "From: {}\r\nTo: {to}\r\nSubject: {}\r\nContent-Type: {kind}; charset=utf-8\r\n\r\n{}\r\n",
         cfg.trm_mailsender,
         cfg.trm_mailtopic.replace("<sta>", &ssid),
-        engine.tail(10).join("\r\n")
+        content.replace('\n', "\r\n")
     );
     if fs::write(&body, text).is_err() {
         return;

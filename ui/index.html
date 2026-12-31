@@ -61,6 +61,10 @@
  <label>VPN for networks added by themselves <input type="text" id="trm_stdvpniface"></label>
  <label>E-mail from <input type="text" id="trm_mailsender"></label>
  <label>E-mail subject (&lt;sta&gt; is the network) <input type="text" id="trm_mailtopic"></label>
+ <label>Hotspot name <input type="text" id="ap_ssid" maxlength="32"></label>
+ <label>Hotspot password (kept in the keychain) <input type="password" id="ap_key" minlength="8" autocomplete="off"></label>
+ <label>Wi-Fi adapter for the hotspot <input type="text" id="ap_radio"></label>
+ <p><button id="ap_on">Start hotspot</button> <button id="ap_off">Stop hotspot</button> <span class="muted">Linux and Windows.</span></p>
  <label>Check address <input type="text" id="trm_captiveurl" placeholder="http://detectportal.firefox.com"></label>
  <label>Browser identification <input type="text" id="trm_useragent"></label>
  <label>Services to stop for a welcome page (JSON) <textarea id="services" rows="4" placeholder='{"tailscale":{"down":["tailscale","down"],"up":["tailscale","up"]}}'></textarea></label>

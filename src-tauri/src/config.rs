@@ -53,6 +53,10 @@ pub struct Config {
     pub trm_mailprofile: String,
     /// Desktop notifications.
     pub notify: bool,
+    /// Name of the hotspot; its password is the saved login `wifi:<name>`.
+    pub ap_ssid: String,
+    /// Wi-Fi adapter for the hotspot, empty for the system's choice.
+    pub ap_radio: String,
     /// Networks in order of priority.
     pub uplinks: Vec<Uplink>,
     /// Programs that get in the way of a welcome page: stopped for the login, started again after.
@@ -121,6 +125,8 @@ impl Default for Config {
             trm_mailreceiver: String::new(),
             trm_mailprofile: "trm_notify".into(),
             notify: true,
+            ap_ssid: String::new(),
+            ap_radio: String::new(),
             uplinks: Vec::new(),
             services: BTreeMap::new(),
         }

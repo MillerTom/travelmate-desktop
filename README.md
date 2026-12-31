@@ -32,7 +32,7 @@ Your own plugins go in the app's data folder under `plugins/`, with rules in `po
 |---|---|---|---|
 | Saved networks in priority order, pinned access point | yes | yes (no pinning) | order only |
 | Scan, minimum signal, give up weak links, switch to higher priority | yes | yes | no: macOS hides network names |
-| Add open networks by itself, name filter, evil-twin skip | yes | yes | no, same reason |
+| Add open networks by itself, name filter, evil-twin skip | yes | yes | after allowing location |
 | Retry limit, revival | yes | yes | yes |
 | Random or set MAC address | yes | random only | no: managed by macOS |
 | Login plugin and saved login per network | yes | yes | yes |
@@ -45,10 +45,12 @@ Your own plugins go in the app's data folder under `plugins/`, with rules in `po
 | Warning when networks overlap (subnet conflict) | yes | yes | yes |
 | Clock check before e-mail (`timedatectl`, `w32tm`, `sntp`) | yes | yes | yes |
 | QR code to pass a saved network to a phone | yes | yes | yes |
+| Share the connection as a hotspot (needs a second adapter on Linux) | yes | yes | use System Settings |
+| travelmate's ucode mail template (`mail.template`) | yes | yes | yes |
 | Status, scan and connect on the command line | yes | yes | status, connect |
 
-Not carried over, because it is the router's job and not the laptop's: running an access point for other devices.
-A custom ucode mail template is not supported either, the subject and sender can be set.
+On macOS, scanning and everything that depends on it work after you allow the location prompt, which is how
+macOS gates network names. macOS offers no supported way for an app to start Internet Sharing.
 
 Wi-Fi control is tested against fake system tools on all three systems, **not yet on real Linux or Windows
 hardware**. On Windows, parsing `netsh` output in other languages than English is untested. On macOS, save a
@@ -73,7 +75,7 @@ Passwords are kept in the system keychain, never in that file.
 `portals.conf` maps a welcome page address to a plugin. An administrator file replaces the built-in and your own:
 `/etc/travelmate-desktop/portals.conf`, or `%ProgramData%\travelmate-desktop\portals.conf` on Windows.
 
-Command line: `--check` (get online), `--connect` (one full cycle), `--scan`, `--status`.
+Command line: `--check` (get online), `--connect` (one full cycle), `--scan`, `--status`, `--hotspot-on`, `--hotspot-off`.
 Exit codes: 0 online or logged in, 1 no plugin, 2 plugin failed, 3 no answer, 4 broken configuration.
 
 ## Build and contribute

@@ -22,9 +22,19 @@ pub struct Current {
     pub quality: u32,
 }
 
-/// macOS hides network names from apps without location access, so it cannot be scanned.
+/// macOS hides network names from apps the user has not allowed to use the location.
 pub fn can_scan() -> bool {
+    #[cfg(target_os = "macos")]
+    if native_mac() {
+        return crate::macwifi::allowed();
+    }
     os() != Os::Mac
+}
+
+/// The real system, not a test posing as one.
+#[cfg(target_os = "macos")]
+fn native_mac() -> bool {
+    os() == Os::Mac && std::env::var_os("TRM_PATH").is_none()
 }
 
 fn tool(name: &str, args: &[&str]) -> (i32, String) {
@@ -193,6 +203,10 @@ fn netsh_block(text: &str, radio: &str) -> String {
 
 /// Networks in range of an adapter and what it is connected to.
 pub fn scan(radio: &str) -> (Vec<Network>, Option<Current>) {
+    #[cfg(target_os = "macos")]
+    if native_mac() && can_scan() {
+        return crate::macwifi::scan();
+    }
     match os() {
         Os::Linux => {
             let mut args = vec![

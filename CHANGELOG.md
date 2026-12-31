@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+- Hotspot on Linux and Windows.
+- travelmate's mail template.
+- macOS: scan with CoreWLAN once location access is allowed.
+
 ## 0.3.0
 - Choose Wi-Fi adapters and their order, hidden networks, run interval and trigger delay.
 - Subnet conflict warnings, clock check before e-mail, Wi-Fi QR codes, mail sender and subject.

@@ -10,7 +10,7 @@ const FLAGS = ['trm_enabled', 'trm_captive', 'trm_autoadd', 'trm_proactive', 'tr
   'trm_randomize', 'trm_vpn', 'trm_debug', 'trm_revradio', 'notify', 'trm_mail'];
 const NUMBERS = ['trm_minquality', 'trm_maxretry', 'trm_maxwait', 'trm_maxautoadd', 'trm_timeout', 'trm_triggerdelay'];
 const TEXTS = ['trm_mailreceiver', 'trm_captiveurl', 'trm_useragent', 'trm_stdvpniface', 'trm_mailsender',
-  'trm_mailtopic'];
+  'trm_mailtopic', 'ap_ssid', 'ap_radio'];
 let config = null;
 let plugins = [];
 
@@ -142,6 +142,18 @@ $('save').onclick = () => attempt(async () => {
   config.services = JSON.parse($('services').value || '{}');
   await store();
 });
+$('ap_on').onclick = () => attempt(async () => {
+  config.ap_ssid = $('ap_ssid').value.trim();
+  config.ap_radio = $('ap_radio').value.trim();
+  await invoke('save_config', { config });
+  if ($('ap_key').value) {
+    await invoke('save_login', { name: 'wifi:' + config.ap_ssid, user: config.ap_ssid, password: $('ap_key').value });
+    $('ap_key').value = '';
+  }
+  await invoke('switch_hotspot', { on: true });
+  say('Hotspot started.');
+});
+$('ap_off').onclick = () => attempt(async () => { await invoke('switch_hotspot', { on: false }); say('Hotspot stopped.'); });
 $('login').onsubmit = (ev) => {
   ev.preventDefault();
   attempt(async () => {

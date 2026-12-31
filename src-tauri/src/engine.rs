@@ -278,6 +278,15 @@ impl Engine {
         c
     }
 
+    /// The administrator's or the user's template of this name, as a path ucode reads.
+    pub fn template(&self, name: &str) -> Option<String> {
+        [admin_dir(), self.state.clone()]
+            .iter()
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .map(|p| posix(&p.to_string_lossy()))
+    }
+
     /// Run one of our ucode entry points, returns what it printed.
     pub fn script(&self, name: &str, vars: &[(&str, String)]) -> Option<String> {
         let mut c = self.ucode("", &self.resources.join(name));

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Start it for whoever is logged in; at later logins launchd does it.
+[ "$3" = / ] || exit 0
+uid=$(stat -f %u /dev/console)
+[ "$uid" -ge 500 ] || exit 0
+launchctl bootout "gui/$uid/io.github.millertom.travelmate-desktop" 2>/dev/null
+launchctl bootstrap "gui/$uid" /Library/LaunchAgents/io.github.millertom.travelmate-desktop.plist
+exit 0

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Travelmate Desktop",
+  "mainBinaryName": "travelmate-desktop",
+  "version": "0.1.0",
+  "identifier": "io.github.millertom.travelmate-desktop",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" },
+    "windows": [{ "label": "main", "title": "Travelmate", "width": 520, "height": 560, "visible": false }]
+  },
+  "bundle": {
+    "active": true,
+    "license": "GPL-3.0-or-later",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "resources": ["resources/**/*"],
+    "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-" },
+    "windows": { "nsis": { "installMode": "currentUser" } },
+    "linux": { "deb": { "depends": ["curl", "network-manager", "iproute2", "libayatana-appindicator3-1"] }, "rpm": { "depends": ["webkit2gtk4.1", "libappindicator-gtk3", "curl", "NetworkManager", "iproute"] } }
+  }
+}

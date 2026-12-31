@@ -1,0 +1,12 @@
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/ucode/
+.build/
+dist/
+
+*.p12
+*.pem
+*.key
+*.cer
+.env*
+tests/.dbg.sh

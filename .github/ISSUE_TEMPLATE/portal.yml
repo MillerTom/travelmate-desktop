@@ -1,0 +1,12 @@
+name: New portal
+description: Ask for support for another welcome page
+labels: [enhancement]
+body:
+  - type: input
+    id: host
+    attributes: { label: Welcome page host, description: Host name only, with no query string. }
+    validations: { required: true }
+  - type: textarea
+    id: flow
+    attributes: { label: What you click or type to get online }
+    validations: { required: true }

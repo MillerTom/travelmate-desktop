@@ -1,0 +1,4 @@
+# Upstream's default rules, nothing allowlisted.
+title = "travelmate-desktop"
+[extend]
+useDefault = true

@@ -1,0 +1,10 @@
+# Tool versions for this repo. After changing one, run `mise lock`.
+[settings]
+lockfile = true
+
+[tools]
+just = "1.59.0"
+gitleaks = "8.30.1"
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
+"aqua:rustsec/rustsec/cargo-audit" = "0.23.0"

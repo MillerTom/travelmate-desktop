@@ -1,0 +1,19 @@
+# Once per clone: pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-executables-have-shebangs
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+        exclude: ^(LICENSE|src-tauri/resources/(plugins|lib)/)
+      - id: trailing-whitespace
+        exclude: ^(LICENSE|src-tauri/resources/(plugins|lib)/)

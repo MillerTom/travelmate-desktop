@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Travelmate</title>
+<style>
+ :root{color-scheme:light dark} body{font:14px system-ui;margin:20px} button{font:inherit;padding:8px 14px}
+ #go{width:100%;font-size:18px;padding:14px} pre{font-size:11px;white-space:pre-wrap;max-height:180px;overflow:auto;border:1px solid #8884;padding:8px}
+ input,select{font:inherit;padding:6px;width:100%;box-sizing:border-box;margin:3px 0}
+</style></head><body>
+<button id="go">Connect now</button>
+<p id="status">Checks every 2 minutes.</p>
+<pre id="log"></pre>
+<details><summary>Saved hotspot logins</summary>
+ <form id="login">
+  <select id="name"><option value="travelmate-telekom">Telekom</option><option value="travelmate-vodafone">Vodafone</option></select>
+  <input id="user" placeholder="User name" autocomplete="off" required>
+  <input id="password" type="password" placeholder="Password" required>
+  <button>Save to keychain</button>
+ </form>
+</details>
+<script src="app.js"></script>
+</body></html>

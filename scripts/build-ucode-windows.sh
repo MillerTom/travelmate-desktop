@@ -13,6 +13,8 @@ sed -i 's/^#if defined(__linux__) || defined(__EMSCRIPTEN__)$/#if defined(__linu
 grep -q '__CYGWIN__' ucode/include/ucode/internal/platform.h
 grep -q '^target_link_libraries(fs_lib libucode)' ucode/CMakeLists.txt ||
 	sed -i 's/^\( *\)target_link_options(fs_lib PRIVATE .*/&\n\1target_link_libraries(fs_lib libucode)/' ucode/CMakeLists.txt
+# GCC on Windows warns about things upstream does not, and upstream builds with -Werror
+sed -i 's/^\([[:space:]]*\)-Werror$/\1-Wno-char-subscripts/' ucode/CMakeLists.txt
 cmake -S json-c -B json-c-build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
 	-DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DCMAKE_INSTALL_PREFIX="$W/prefix" -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
 cmake --build json-c-build -j4 >/dev/null; cmake --install json-c-build >/dev/null
@@ -20,7 +22,7 @@ off=""
 for m in UBUS UCI ULOOP RTNL NL80211 RESOLV SOCKET SERIAL ZLIB DIGEST FFI DEBUG IO LOG MATH NETADDR STRUCT; do off="$off -D${m}_SUPPORT=OFF"; done
 # shellcheck disable=SC2086 # several flags on purpose
 PKG_CONFIG_LIBDIR="$W/prefix/lib/pkgconfig" cmake -S ucode -B ucode-build -G "Unix Makefiles" $off \
-	-DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$W/prefix" -DCMAKE_C_FLAGS="-Wno-error -D_GNU_SOURCE" >/dev/null
+	-DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$W/prefix" -DCMAKE_C_FLAGS="-D_GNU_SOURCE" >/dev/null
 cmake --build ucode-build -j4 --target ucode fs_lib
 rm -rf "$OUT"; mkdir -p "$OUT/etc"
 find ucode-build -maxdepth 1 \( -name '*.exe' -o -name '*.dll' \) -exec cp {} "$OUT/" \;

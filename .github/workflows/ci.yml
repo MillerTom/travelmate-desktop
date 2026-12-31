@@ -27,7 +27,7 @@ jobs:
       - name: Scan for secrets
         run: just secrets
       - name: Lint shell and workflows
-        run: shellcheck scripts/*.sh tests/e2e.sh packaging/enable-epel.sh packaging/macos/scripts/postinstall && actionlint
+        run: shellcheck scripts/*.sh packaging/enable-epel.sh packaging/macos/scripts/postinstall && actionlint
 
   linux:
     runs-on: ubuntu-24.04
@@ -102,8 +102,7 @@ jobs:
         run: scripts/build-ucode.sh
       - name: Test
         run: |
-          (cd src-tauri && cargo test --locked && cargo build --locked)
-          tests/e2e.sh src-tauri/target/debug/travelmate-desktop
+          cd src-tauri && cargo test --locked
       - name: Package
         run: |
           npx --yes @tauri-apps/cli@2.13.1 build --target universal-apple-darwin --bundles app
@@ -128,7 +127,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Lint and test
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: MSYS
+          install: gcc cmake make git pkgconf curl getent ca-certificates
+      - name: Build the interpreter
+        shell: msys2 {0}
+        run: scripts/build-ucode-windows.sh
+      - name: Lint, unit and end-to-end tests
         working-directory: src-tauri
         run: |
           cargo clippy --locked --all-targets -- -D warnings

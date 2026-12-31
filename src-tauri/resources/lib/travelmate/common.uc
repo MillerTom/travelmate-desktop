@@ -6,7 +6,7 @@
 
 import { popen, access } from 'fs';
 
-export const RUNDIR = '/var/run/travelmate';
+export const RUNDIR = getenv('TRM_STATE') + '';
 
 // seconds per curl attempt
 export const FETCH_TIMEOUT = 5;

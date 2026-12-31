@@ -7,17 +7,23 @@ A tray app that gets you past Wi-Fi welcome pages (captive portals) on macOS, Li
 login plugins of OpenWrt's [travelmate](https://github.com/openwrt/packages/tree/master/net/travelmate) to the desktop.
 It is an independent project, not affiliated with OpenWrt, travelmate or Cisco Meraki.
 
-It checks every 2 minutes and on **Connect now**. It does not manage Wi-Fi: your system still joins networks.
+It checks when the network changes, every 2 minutes, and on **Connect now**. It does not manage Wi-Fi: your system still joins networks.
 
 > **It accepts a venue's terms of use for you.** Make sure you, and your organization, are happy with that.
 
 ## Portals
 
-| Portal | macOS, Linux | Windows | Tried on a real portal |
-|---|---|---|---|
-| Cisco Meraki click-through | yes | yes | only with an earlier shell version |
-| Telekom, Vodafone (saved login) | yes | no | no |
-| WIFIonICE / wifi.bahn.de | yes | no | no |
+Every system runs travelmate's own `ucode` plugins.
+
+| Plugin | Portal | Tried on a real portal |
+|---|---|---|
+| `meraki` | Cisco Meraki click-through | yes, on macOS |
+| `generic-click` | any page that only wants "accept"; you choose it per host in the window | no |
+| `telekom`, `vodafone` | Telekom and Vodafone hotspots (saved login) | no |
+| `wifibahn` | WIFIonICE / wifi.bahn.de | no |
+| `generic-user-pass` | template for your own plugin | no |
+
+Your own plugins go in the app's data folder under `plugins/`, with rules in `portals.conf` next to it.
 
 ## Install
 Download from [Releases](https://github.com/MillerTom/travelmate-desktop/releases) and compare with `SHA256SUMS`.
@@ -38,7 +44,8 @@ The Windows app checks the default route only.
 `travelmate-desktop --check` runs one check: exit 0 online or logged in, 1 no plugin, 2 plugin failed, 3 no answer.
 
 ## Build and contribute
-    scripts/build-ucode.sh                       # macOS and Linux only
+    scripts/build-ucode.sh                       # macOS and Linux
+    scripts/build-ucode-windows.sh               # Windows, in an MSYS2 shell
     npx @tauri-apps/cli@2 build
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [THIRD_PARTY.md](THIRD_PARTY.md).

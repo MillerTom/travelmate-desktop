@@ -1,9 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod engine;
-mod meraki;
 use engine::{Engine, Outcome};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, State, WindowEvent};
@@ -48,12 +47,60 @@ async fn recent_log(engine: State<'_, Shared>) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// What the window shows besides the log.
+#[derive(serde::Serialize)]
+struct View {
+    networks: Vec<String>,
+    unhandled: Option<String>,
+}
+
+#[tauri::command]
+fn view(unhandled: State<'_, Unhandled>) -> View {
+    View {
+        networks: engine::addresses(),
+        unhandled: unhandled.0.lock().unwrap().clone(),
+    }
+}
+
+#[tauri::command]
+async fn allow_click_through(app: tauri::AppHandle, host: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Shared>()
+            .lock()
+            .unwrap()
+            .allow_click_through(&host)?;
+        Ok(describe(check_and_show(&app)).to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn save_login(name: String, user: String, password: String) -> Result<(), String> {
     if !["travelmate-telekom", "travelmate-vodafone"].contains(&name.as_str()) {
         return Err("unknown login".into());
     }
     engine::save_login(&name, &user, &password)
+}
+
+struct Unhandled(Arc<Mutex<Option<String>>>);
+
+/// Where the app keeps its log and the user's rules and plugins, the same for the tray and `--check`.
+fn state_dir() -> std::path::PathBuf {
+    const ID: &str = "io.github.millertom.travelmate-desktop";
+    let var = |v| std::path::PathBuf::from(std::env::var_os(v).unwrap_or_default());
+    if let Some(dir) = std::env::var_os("TRM_STATE_DIR") {
+        dir.into()
+    } else if cfg!(windows) {
+        var("APPDATA").join(ID)
+    } else if cfg!(target_os = "macos") {
+        var("HOME").join("Library/Application Support").join(ID)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| var("HOME").join(".local/share"))
+            .join(ID)
+    }
 }
 
 fn show(app: &tauri::AppHandle) {
@@ -79,14 +126,12 @@ fn main() {
                     dir.join("../lib/Travelmate Desktop/resources")
                 }
             });
-        let state = std::env::var_os("TRM_STATE_DIR")
-            .map(Into::into)
-            .unwrap_or_else(|| {
-                let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-                std::path::PathBuf::from(std::env::var_os(home).unwrap_or_default())
-                    .join(".travelmate-desktop")
-            });
-        let o = Engine { resources, state }.check();
+        let o = Engine {
+            resources,
+            state: state_dir(),
+            unhandled: Default::default(),
+        }
+        .check();
         println!("{o:?}");
         std::process::exit(match o {
             Outcome::Online | Outcome::LoggedIn => 0,
@@ -101,12 +146,17 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connect_now,
             recent_log,
-            save_login
+            save_login,
+            view,
+            allow_click_through
         ])
         .setup(move |app| {
+            let unhandled = Arc::new(Mutex::new(None));
+            app.manage(Unhandled(unhandled.clone()));
             let engine: Shared = Arc::new(Mutex::new(Engine {
                 resources: app.path().resource_dir()?.join("resources"),
-                state: app.path().app_data_dir()?,
+                state: state_dir(),
+                unhandled,
             }));
             app.manage(engine);
             // a tray app: no Dock icon on macOS
@@ -131,9 +181,19 @@ fn main() {
                 })
                 .build(app)?;
             let timer = app.handle().clone();
-            std::thread::spawn(move || loop {
-                check_and_show(&timer);
-                std::thread::sleep(Duration::from_secs(120));
+            // check at once when the network changes, and every 2 minutes anyway
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                let mut last: Option<Instant> = None;
+                loop {
+                    let now = engine::addresses();
+                    if now != seen || last.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                        seen = now;
+                        check_and_show(&timer);
+                        last = Some(Instant::now());
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
+                }
             });
             if !background {
                 show(app.handle());

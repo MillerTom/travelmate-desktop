@@ -35,15 +35,14 @@ secrets:
 lint: lint-scripts lint-rust
 
 lint-scripts:
-    shellcheck scripts/*.sh tests/e2e.sh packaging/enable-epel.sh packaging/macos/scripts/postinstall
+    shellcheck scripts/*.sh scripts/build-ucode-windows.sh packaging/enable-epel.sh packaging/macos/scripts/postinstall
     actionlint
 
 lint-rust:
     cd src-tauri && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 
 test:
-    cd src-tauri && cargo build --locked
-    tests/e2e.sh "{{ justfile_directory() }}/src-tauri/target/debug/travelmate-desktop"
+    cd src-tauri && cargo test --locked
 
 audit:
     cd src-tauri && cargo audit

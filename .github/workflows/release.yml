@@ -34,6 +34,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           find dist -type f -exec mv -n {} dist/ \;
+          # GitHub turns spaces in asset names into dots: do it first, so SHA256SUMS matches the downloads
+          for f in dist/*\ *; do if [ -f "$f" ]; then mv -n "$f" "${f// /.}"; fi; done
           (cd dist && find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs -d '\n' sha256sum > ../SHA256SUMS)
           find dist -maxdepth 1 -type f -print0 | xargs -0 gh release create "$TAG" SHA256SUMS \
             --repo "$REPO" --verify-tag --generate-notes --prerelease

@@ -9,6 +9,7 @@ Install [mise](https://mise.jdx.dev), then:
     just prerequisites      # Linux system packages (Debian/Ubuntu)
     just ucode              # macOS and Linux
     just check              # what CI runs
+    npm ci && npm test      # the window
 
 On Windows, run `scripts/build-ucode-windows.sh` in an MSYS2 shell, then `cargo test` in `src-tauri/`.
 

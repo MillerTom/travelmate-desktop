@@ -10,3 +10,4 @@ dist/
 *.cer
 .env*
 tests/.dbg.sh
+node_modules/

@@ -1,0 +1,12 @@
+{
+  "name": "travelmate-desktop-ui-tests",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "test": "node --test tests/ui.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}

@@ -48,6 +48,8 @@ jobs:
           node-version: 24
       - name: Build, lint, test and audit
         run: just ucode lint-rust test audit
+      - name: Test the window
+        run: npm ci --ignore-scripts && npm test
       - name: Package
         run: npx --yes @tauri-apps/cli@2.13.1 build --bundles deb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
